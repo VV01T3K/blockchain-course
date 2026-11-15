@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# Hardhat
+packages/contracts/artifacts/
+packages/contracts/cache/
+
+# Local simulated chain deployments are throwaway
+packages/contracts/deployments/31337.json

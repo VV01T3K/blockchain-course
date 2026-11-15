@@ -1,0 +1,18 @@
+{
+  "name": "blockchain-course",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "compile": "bun run --filter '@blockchain-course/contracts' compile",
+    "test": "bun run --filter '*' test",
+    "typecheck": "bun run --filter '*' typecheck",
+    "chain": "bun run --filter '@blockchain-course/contracts' chain",
+    "account": "bun run packages/contracts/scripts/account.ts",
+    "deploy": "bun run compile && bun run packages/contracts/scripts/deploy.ts",
+    "inspect": "bun run packages/contracts/scripts/inspect.ts",
+    "dev": "bun run --filter '@blockchain-course/web' dev"
+  }
+}
