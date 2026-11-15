@@ -54,6 +54,23 @@ async function setup() {
     expect(await registry.read.statusOf([id])).toBe(status);
   };
 
+  const signTransfer = async (
+    user: User,
+    id: Hex,
+    to: Address,
+    { nonce, gas }: { nonce?: number; gas?: bigint } = {},
+  ) => {
+    const request = await user.wallet.prepareTransactionRequest({
+      account: user.account,
+      to: registry.address,
+      data: encodeFunctionData({ abi: registry.abi, functionName: "transfer", args: [id, to] }),
+      ...(nonce === undefined ? {} : { nonce }),
+      // Explicit gas skips estimation, which refuses to sign a reverting transaction.
+      ...(gas === undefined ? {} : { gas }),
+    });
+    return { request, raw: await user.wallet.signTransaction(request) };
+  };
+
   return {
     registry,
     publicClient,
@@ -65,6 +82,7 @@ async function setup() {
     transfer,
     redeem,
     expectState,
+    signTransfer,
   };
 }
 
@@ -72,6 +90,7 @@ let ctx: Awaited<ReturnType<typeof setup>>;
 beforeEach(async () => {
   ctx = await setup();
 });
+
 describe("level 3.0", () => {
   test("R1/T1: issue creates an ACTIVE asset owned by the given user", async () => {
     const { registry, alice, issue, expectState } = ctx;
@@ -197,5 +216,199 @@ describe("level 3.0", () => {
 
     await expect(transfer(bob, a1, charlie.address)).rejects.toThrow(/AssetNotActive/);
     await expectState(a1, bob.address, Status.REDEEMED);
+  });
+});
+
+describe("level 3.5", () => {
+  test("R7/T7: a transfer with no signature is rejected by the chain", async () => {
+    const { publicClient, alice, bob, issue, signTransfer, expectState } = ctx;
+    const a2 = await issue(alice.address);
+    const { request } = await signTransfer(alice, a2, bob.address);
+
+    const unsigned = serializeTransaction({
+      chainId: request.chainId,
+      type: "eip1559",
+      to: request.to,
+      data: request.data,
+      nonce: request.nonce,
+      gas: request.gas,
+      maxFeePerGas: request.maxFeePerGas,
+      maxPriorityFeePerGas: request.maxPriorityFeePerGas,
+    });
+
+    await expect(publicClient.sendRawTransaction({ serializedTransaction: unsigned })).rejects.toThrow();
+    await expectState(a2, alice.address, Status.ACTIVE);
+  });
+
+  test("R7/T7: a transfer signed by another user is rejected", async () => {
+    const { registry, publicClient, alice, bob, charlie, issue, signTransfer, expectState } = ctx;
+    const a2 = await issue(alice.address);
+
+    const { raw } = await signTransfer(charlie, a2, bob.address, { gas: 200_000n });
+
+    // Validly signed, so it is included; the contract reverts it.
+    await expect(publicClient.sendRawTransaction({ serializedTransaction: raw })).rejects.toThrow(
+      /NotOwner/,
+    );
+    expect(await publicClient.getTransactionCount({ address: charlie.address })).toBe(1);
+    expect((await registry.read.getHistory([a2])).length).toBe(1);
+    await expectState(a2, alice.address, Status.ACTIVE);
+  });
+
+  test("R7/T7: a transfer signed by the owner succeeds", async () => {
+    const { publicClient, alice, bob, issue, signTransfer, expectState } = ctx;
+    const a2 = await issue(alice.address);
+
+    const { raw } = await signTransfer(alice, a2, bob.address);
+    const hash = await publicClient.sendRawTransaction({ serializedTransaction: raw });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+
+    expect(receipt.status).toBe("success");
+    await expectState(a2, bob.address, Status.ACTIVE);
+  });
+
+  test("R8/T8: resending the exact same signed operation is rejected", async () => {
+    const { registry, publicClient, alice, bob, issue, signTransfer, expectState } = ctx;
+    const a2 = await issue(alice.address);
+    const { raw } = await signTransfer(alice, a2, bob.address);
+
+    const hash = await publicClient.sendRawTransaction({ serializedTransaction: raw });
+    await publicClient.waitForTransactionReceipt({ hash });
+    const historyLength = (await registry.read.getHistory([a2])).length;
+
+    await expect(publicClient.sendRawTransaction({ serializedTransaction: raw })).rejects.toThrow();
+
+    expect((await registry.read.getHistory([a2])).length).toBe(historyLength);
+    await expectState(a2, bob.address, Status.ACTIVE);
+  });
+
+  test("R8: a replay stays rejected even after the asset returns to the signer", async () => {
+    const { publicClient, alice, bob, issue, transfer, signTransfer, expectState } = ctx;
+    const a2 = await issue(alice.address);
+    const { raw } = await signTransfer(alice, a2, bob.address);
+    const hash = await publicClient.sendRawTransaction({ serializedTransaction: raw });
+    await publicClient.waitForTransactionReceipt({ hash });
+
+    // Bob gives it back, so a replayed old transfer would otherwise be valid.
+    await transfer(bob, a2, alice.address);
+
+    await expect(publicClient.sendRawTransaction({ serializedTransaction: raw })).rejects.toThrow();
+    await expectState(a2, alice.address, Status.ACTIVE);
+  });
+});
+
+describe("level 4.0", () => {
+  test("R9/T9: history lists every operation in order with all required fields", async () => {
+    const { registry, alice, bob, charlie, issue, transfer, redeem, expectState } = ctx;
+    const a3 = await issue(alice.address);
+    await transfer(alice, a3, bob.address);
+    await transfer(bob, a3, charlie.address);
+    await redeem(charlie, a3);
+
+    const history = await registry.read.getHistory([a3]);
+    const summary = history.map((op) => ({
+      opType: op.opType,
+      assetId: op.assetId,
+      from: getAddress(op.from),
+      to: getAddress(op.to),
+    }));
+
+    expect(summary).toEqual([
+      { opType: OpType.ISSUE, assetId: a3, from: zeroAddress, to: alice.address },
+      { opType: OpType.TRANSFER, assetId: a3, from: alice.address, to: bob.address },
+      { opType: OpType.TRANSFER, assetId: a3, from: bob.address, to: charlie.address },
+      { opType: OpType.REDEEM, assetId: a3, from: charlie.address, to: zeroAddress },
+    ]);
+    expect(history.every((op) => op.timestamp > 0n)).toBe(true);
+    await expectState(a3, charlie.address, Status.REDEEMED);
+  });
+
+  test("R9: operation ids are unique across assets and rejected operations leave no entry", async () => {
+    const { registry, alice, bob, charlie, issue, transfer } = ctx;
+    const first = await issue(alice.address);
+    const second = await issue(bob.address);
+    await transfer(alice, first, bob.address);
+    await expect(transfer(charlie, second, charlie.address)).rejects.toThrow(/NotOwner/);
+    await transfer(bob, second, charlie.address);
+
+    const opIds = [
+      ...(await registry.read.getHistory([first])),
+      ...(await registry.read.getHistory([second])),
+    ].map((op) => op.opId);
+
+    expect(opIds.toSorted()).toEqual([1n, 2n, 3n, 4n]);
+    expect(await registry.read.operationCount()).toBe(4n);
+  });
+
+  test("R9: every operation is also emitted as an event", async () => {
+    const { registry, alice, bob, issue, transfer, redeem } = ctx;
+    const a3 = await issue(alice.address, "A3");
+    await transfer(alice, a3, bob.address);
+    await redeem(bob, a3);
+
+    const issued = await registry.getEvents.Issued({ assetId: a3 }, { fromBlock: 0n });
+    const transferred = await registry.getEvents.Transferred({ assetId: a3 }, { fromBlock: 0n });
+    const redeemed = await registry.getEvents.Redeemed({ assetId: a3 }, { fromBlock: 0n });
+
+    expect(issued.map((e) => e.args.opId)).toEqual([1n]);
+    expect(transferred.map((e) => e.args.opId)).toEqual([2n]);
+    expect(redeemed.map((e) => e.args.opId)).toEqual([3n]);
+    expect(issued[0]?.args.label).toBe("A3");
+  });
+
+  test("R9: an unknown asset has an empty history", async () => {
+    const { registry } = ctx;
+    expect(await registry.read.getHistory([newAssetId()])).toEqual([]);
+  });
+});
+
+describe("level 5.0", () => {
+  test("R13/T13: of two conflicting signed transfers, exactly one becomes state", async () => {
+    const { registry, publicClient, alice, bob, charlie, issue, signTransfer } = ctx;
+    const a5 = await issue(alice.address);
+
+    // Same nonce, so the chain can accept only one.
+    const nonce = await publicClient.getTransactionCount({ address: alice.address });
+    const toBob = await signTransfer(alice, a5, bob.address, { nonce });
+    const toCharlie = await signTransfer(alice, a5, charlie.address, { nonce });
+
+    const results = await Promise.allSettled([
+      publicClient.sendRawTransaction({ serializedTransaction: toBob.raw }),
+      publicClient.sendRawTransaction({ serializedTransaction: toCharlie.raw }),
+    ]);
+    const accepted = results.filter((r) => r.status === "fulfilled");
+    expect(accepted.length).toBe(1);
+    for (const r of accepted) await publicClient.waitForTransactionReceipt({ hash: r.value });
+
+    const owner = getAddress(await registry.read.ownerOf([a5]));
+    const winner = results[0].status === "fulfilled" ? bob.address : charlie.address;
+    expect(owner).toBe(winner);
+
+    const history = await registry.read.getHistory([a5]);
+    expect(history.map((op) => op.opType)).toEqual([OpType.ISSUE, OpType.TRANSFER]);
+    expect(await registry.read.statusOf([a5])).toBe(Status.ACTIVE);
+  });
+
+  test("R13: conflicting transfers with different nonces still yield one owner", async () => {
+    const { registry, publicClient, alice, bob, charlie, issue, signTransfer, expectState } = ctx;
+    const a5 = await issue(alice.address);
+    const nonce = await publicClient.getTransactionCount({ address: alice.address });
+    const toBob = await signTransfer(alice, a5, bob.address, { nonce });
+
+    const firstHash = await publicClient.sendRawTransaction({ serializedTransaction: toBob.raw });
+    await publicClient.waitForTransactionReceipt({ hash: firstHash });
+
+    // Validly signed with a fresh nonce: the contract is what rejects it.
+    const toCharlie = await signTransfer(alice, a5, charlie.address, {
+      nonce: nonce + 1,
+      gas: 200_000n,
+    });
+    await expect(
+      publicClient.sendRawTransaction({ serializedTransaction: toCharlie.raw }),
+    ).rejects.toThrow(/NotOwner/);
+
+    expect(await publicClient.getTransactionCount({ address: alice.address })).toBe(nonce + 2);
+    expect((await registry.read.getHistory([a5])).length).toBe(2);
+    await expectState(a5, bob.address, Status.ACTIVE);
   });
 });
