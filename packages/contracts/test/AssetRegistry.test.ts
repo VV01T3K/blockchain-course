@@ -42,6 +42,9 @@ async function setup() {
     await registry.write.issue([id, to, label]);
     return id;
   };
+  const transfer = (user: User, id: Hex, to: Address) =>
+    registry.write.transfer([id, to], { account: user.account });
+  const redeem = (user: User, id: Hex) => registry.write.redeem([id], { account: user.account });
 
   const expectState = async (id: Hex, owner: Address, status: number) => {
     const asset = await registry.read.getAsset([id]);
@@ -59,6 +62,8 @@ async function setup() {
     bob,
     charlie,
     issue,
+    transfer,
+    redeem,
     expectState,
   };
 }
@@ -117,5 +122,80 @@ describe("level 3.0", () => {
     await expect(registry.read.ownerOf([unknown])).rejects.toThrow(/AssetNotFound/);
     await expect(registry.read.getAsset([unknown])).rejects.toThrow(/AssetNotFound/);
     expect(await registry.read.statusOf([unknown])).toBe(Status.NONE);
+  });
+
+  test("R3/T3: owner transfers; recipient becomes the only owner, status stays ACTIVE", async () => {
+    const { alice, bob, issue, transfer, expectState } = ctx;
+    const a1 = await issue(alice.address);
+
+    await transfer(alice, a1, bob.address);
+
+    await expectState(a1, bob.address, Status.ACTIVE);
+  });
+
+  test("R3: the previous owner loses the right to transfer", async () => {
+    const { alice, bob, charlie, issue, transfer, expectState } = ctx;
+    const a1 = await issue(alice.address);
+    await transfer(alice, a1, bob.address);
+
+    await expect(transfer(alice, a1, charlie.address)).rejects.toThrow(/NotOwner/);
+    await expectState(a1, bob.address, Status.ACTIVE);
+  });
+
+  test("R4/T4: transfer by a non-owner is rejected and changes nothing", async () => {
+    const { alice, bob, charlie, issue, transfer, expectState } = ctx;
+    const a1 = await issue(alice.address);
+    await transfer(alice, a1, bob.address);
+
+    await expect(transfer(charlie, a1, charlie.address)).rejects.toThrow(/NotOwner/);
+    await expectState(a1, bob.address, Status.ACTIVE);
+  });
+
+  test("R4: not even the issuer can move someone else's asset", async () => {
+    const { registry, alice, bob, issue, expectState } = ctx;
+    const a1 = await issue(alice.address);
+
+    await expect(registry.write.transfer([a1, bob.address])).rejects.toThrow(/NotOwner/);
+    await expect(registry.write.redeem([a1])).rejects.toThrow(/NotOwner/);
+    await expectState(a1, alice.address, Status.ACTIVE);
+  });
+
+  test("R3: transfer to the zero address is rejected", async () => {
+    const { alice, issue, transfer, expectState } = ctx;
+    const a1 = await issue(alice.address);
+
+    await expect(transfer(alice, a1, zeroAddress)).rejects.toThrow(/InvalidRecipient/);
+    await expectState(a1, alice.address, Status.ACTIVE);
+  });
+
+  test("R5/T5: owner redeems; status becomes REDEEMED and owner is kept", async () => {
+    const { alice, bob, issue, transfer, redeem, expectState } = ctx;
+    const a1 = await issue(alice.address);
+    await transfer(alice, a1, bob.address);
+
+    await redeem(bob, a1);
+
+    await expectState(a1, bob.address, Status.REDEEMED);
+  });
+
+  test("R5: redeem by a non-owner is rejected", async () => {
+    const { alice, charlie, issue, redeem, expectState } = ctx;
+    const a1 = await issue(alice.address);
+
+    await expect(redeem(charlie, a1)).rejects.toThrow(/NotOwner/);
+    await expectState(a1, alice.address, Status.ACTIVE);
+  });
+
+  test("R6/T6: a REDEEMED asset cannot be redeemed or transferred again", async () => {
+    const { alice, bob, charlie, issue, transfer, redeem, expectState } = ctx;
+    const a1 = await issue(alice.address);
+    await transfer(alice, a1, bob.address);
+    await redeem(bob, a1);
+
+    await expect(redeem(bob, a1)).rejects.toThrow(/AssetNotActive/);
+    await expectState(a1, bob.address, Status.REDEEMED);
+
+    await expect(transfer(bob, a1, charlie.address)).rejects.toThrow(/AssetNotActive/);
+    await expectState(a1, bob.address, Status.REDEEMED);
   });
 });

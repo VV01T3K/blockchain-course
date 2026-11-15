@@ -62,6 +62,25 @@ contract AssetRegistry {
         emit Issued(opId, assetId, to, label);
     }
 
+    function transfer(bytes16 assetId, address to) external {
+        Asset storage asset = _requireActiveOwnedBySender(assetId);
+        if (to == address(0)) revert InvalidRecipient();
+
+        asset.owner = to;
+
+        uint256 opId = _record(OperationType.TRANSFER, assetId, msg.sender, to);
+        emit Transferred(opId, assetId, msg.sender, to);
+    }
+
+    function redeem(bytes16 assetId) external {
+        Asset storage asset = _requireActiveOwnedBySender(assetId);
+
+        asset.status = Status.REDEEMED;
+
+        uint256 opId = _record(OperationType.REDEEM, assetId, msg.sender, address(0));
+        emit Redeemed(opId, assetId, msg.sender);
+    }
+
     function getAsset(bytes16 assetId) external view returns (Asset memory) {
         Asset storage asset = _assets[assetId];
         if (asset.status == Status.NONE) revert AssetNotFound(assetId);
@@ -80,6 +99,13 @@ contract AssetRegistry {
 
     function getHistory(bytes16 assetId) external view returns (Operation[] memory) {
         return _history[assetId];
+    }
+
+    function _requireActiveOwnedBySender(bytes16 assetId) private view returns (Asset storage asset) {
+        asset = _assets[assetId];
+        if (asset.status == Status.NONE) revert AssetNotFound(assetId);
+        if (asset.owner != msg.sender) revert NotOwner(assetId, msg.sender);
+        if (asset.status != Status.ACTIVE) revert AssetNotActive(assetId);
     }
 
     function _record(OperationType opType, bytes16 assetId, address from, address to) private returns (uint256 opId) {
