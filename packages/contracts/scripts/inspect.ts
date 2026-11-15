@@ -1,0 +1,213 @@
+import { existsSync, readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import {
+  type Address,
+  BaseError,
+  type Chain,
+  ContractFunctionRevertedError,
+  type Hex,
+  type PublicClient,
+  createPublicClient,
+  getAddress,
+  http,
+  isAddress,
+  zeroAddress,
+} from "viem";
+import {
+  type Deployment,
+  SUPPORTED_CHAINS,
+  assetIdToUuid,
+  assetRegistryAbi as abi,
+  rpcUrlsFromEnv,
+  uuidToAssetId,
+} from "../src/index.ts";
+import { supportedChain } from "./env.ts";
+
+const STATUS = ["NONE", "ACTIVE", "REDEEMED"] as const;
+const OPERATION = ["ISSUE", "TRANSFER", "REDEEM"] as const;
+
+const { values: options, positionals } = parseArgs({
+  args: process.argv.slice(2),
+  allowPositionals: true,
+  options: { names: { type: "string" }, address: { type: "string" } },
+});
+const query = positionals[0]?.trim() ?? "";
+
+function describe(error: unknown): string {
+  if (error instanceof BaseError) return error.shortMessage;
+  return (error instanceof Error ? error.message : String(error)).split("\n")[0] ?? "";
+}
+
+function contractError(error: unknown): string | null {
+  if (!(error instanceof BaseError)) return null;
+  const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
+  return revert instanceof ContractFunctionRevertedError ? (revert.data?.errorName ?? "reverted") : null;
+}
+
+function host(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+const names = new Map<string, string>();
+function addName(name: string, address: string, source: string) {
+  if (!isAddress(address)) throw new Error(`${source}: "${address}" is not an address.`);
+  names.set(getAddress(address), name);
+}
+for (const [variable, name] of [
+  ["ISSUER", "Issuer"],
+  ["ALICE", "Alice"],
+  ["BOB", "Bob"],
+  ["CHARLIE", "Charlie"],
+] as const) {
+  const value = process.env[variable]?.trim();
+  if (value) addName(name, value, variable);
+}
+if (options.names) {
+  const file = JSON.parse(readFileSync(options.names, "utf8")) as Record<string, string>;
+  for (const [name, address] of Object.entries(file)) addName(name, address, options.names);
+}
+
+function who(address: Address): string {
+  if (address === zeroAddress) return "-";
+  const name = names.get(getAddress(address));
+  return name ? `${name} (${address})` : address;
+}
+
+type Endpoint = { name: string; client: PublicClient };
+
+const configured = rpcUrlsFromEnv(process.env);
+if (configured.length === 0) {
+  throw new Error("RPC_URL is not set. Copy .env.example to .env and fill it in.");
+}
+
+const bootstrap = [...configured];
+
+async function detect(urls: string[]): Promise<{ chain: Chain; live: string[]; down: string[] }> {
+  const answers = await Promise.all(
+    urls.map(async (url) => {
+      try {
+        const chainId = await createPublicClient({ transport: http(url, { retryCount: 0, timeout: 15_000 }) }).getChainId();
+        return { url, chainId };
+      } catch (error) {
+        console.log(`Endpoint ${host(url)} is not reachable: ${describe(error)}`);
+        return { url, chainId: null };
+      }
+    }),
+  );
+  const reachable = answers.filter((a) => a.chainId !== null);
+  if (reachable.length === 0) throw new Error("No configured endpoint is reachable.");
+  const first = reachable.find((a) => SUPPORTED_CHAINS.some((c) => c.id === a.chainId)) ?? reachable[0]!;
+  const chain = supportedChain(first.chainId as number, host(first.url));
+  for (const a of answers) {
+    if (a.chainId !== null && a.chainId !== chain.id) {
+      console.log(`Endpoint ${host(a.url)} serves chain ${a.chainId}, not ${chain.id}; it is skipped.`);
+    }
+  }
+  return {
+    chain,
+    live: answers.filter((a) => a.chainId === chain.id).map((a) => a.url),
+    down: answers.filter((a) => a.chainId === null).map((a) => a.url),
+  };
+}
+
+const { chain, live, down } = await detect(bootstrap);
+const urls = [...live, ...down];
+const endpoints: Endpoint[] = urls.map((url) => ({
+  name: host(url),
+  client: createPublicClient({ chain, transport: http(url, { retryCount: 1, timeout: 15_000 }) }),
+}));
+
+async function firstAnswer<T>(what: string, fn: (client: PublicClient) => Promise<T>): Promise<{ value: T; via: string }> {
+  const problems: string[] = [];
+  for (const { name, client } of endpoints) {
+    try {
+      return { value: await fn(client), via: name };
+    } catch (error) {
+      if (contractError(error)) throw error;
+      problems.push(`${name}: ${describe(error)}`);
+    }
+  }
+  throw new Error(`Could not read ${what} from any endpoint (${problems.join("; ")}).`);
+}
+
+function deployment(): { address: Address; blockNumber: bigint } {
+  if (options.address) {
+    if (!isAddress(options.address)) throw new Error(`--address "${options.address}" is not an address.`);
+    return { address: getAddress(options.address), blockNumber: 0n };
+  }
+  const file = new URL(`../deployments/${chain.id}.json`, import.meta.url);
+  if (!existsSync(file)) throw new Error(`No contract is recorded for ${chain.name}. Run: bun run deploy`);
+  const recorded = JSON.parse(readFileSync(file, "utf8")) as Deployment;
+  names.set(getAddress(recorded.issuer), names.get(getAddress(recorded.issuer)) ?? "Issuer");
+  return { address: getAddress(recorded.address), blockNumber: BigInt(recorded.blockNumber) };
+}
+const contract = deployment();
+const address = contract.address;
+
+console.log(`Chain:     ${chain.name} (${chain.id})`);
+console.log(`Contract:  ${address}`);
+console.log(`Endpoints: ${endpoints.map((e) => e.name).join(", ")}`);
+
+if (!query) {
+  const { value: [ids, assets], via } = await firstAnswer("the licenses", (c) =>
+    c.readContract({ address, abi, functionName: "getAllAssets" }),
+  );
+  console.log(`\n${ids.length} license(s), read through ${via}:`);
+  ids.forEach((id, i) => {
+    const asset = assets[i];
+    if (asset) console.log(`  ${asset.label.padEnd(10)} ${assetIdToUuid(id)}  ${STATUS[asset.status]?.padEnd(8)}  owner ${who(asset.owner)}`);
+  });
+  process.exit(0);
+}
+
+async function resolve(text: string): Promise<Hex> {
+  try {
+    return uuidToAssetId(text);
+  } catch {
+  }
+  const { value: [ids, assets] } = await firstAnswer("the licenses", (c) =>
+    c.readContract({ address, abi, functionName: "getAllAssets" }),
+  );
+  const matches = ids.filter((_id, i) => assets[i]?.label === text);
+  if (matches.length === 1) return matches[0] as Hex;
+  if (matches.length === 0) fail(`No license has the label "${text}".`);
+  fail(
+    `${matches.length} licenses have the label "${text}"; give the UUID instead:\n` +
+      matches.map((id) => `  ${assetIdToUuid(id)}`).join("\n"),
+  );
+}
+
+function fail(message: string): never {
+  console.error(`\n${message}`);
+  process.exit(1);
+}
+
+const assetId = await resolve(query);
+let header: { owner: Address; status: number; label: string; via: string };
+try {
+  const [{ value: owner, via }, { value: asset }] = await Promise.all([
+    firstAnswer("the owner", (c) => c.readContract({ address, abi, functionName: "ownerOf", args: [assetId] })),
+    firstAnswer("the license", (c) => c.readContract({ address, abi, functionName: "getAsset", args: [assetId] })),
+  ]);
+  header = { owner, status: asset.status, label: asset.label, via };
+} catch (error) {
+  if (contractError(error) === "AssetNotFound") fail(`No license with UUID ${assetIdToUuid(assetId)}.`);
+  throw error;
+}
+console.log(`License:   ${header.label} (${assetIdToUuid(assetId)})`);
+console.log(`Owner:     ${who(header.owner)}, status ${STATUS[header.status]} (via ${header.via})`);
+
+const { value: history, via } = await firstAnswer("the history", (c) =>
+  c.readContract({ address, abi, functionName: "getHistory", args: [assetId] }),
+);
+console.log(`\nHistory (via ${via})`);
+for (const op of history) {
+  const time = new Date(Number(op.timestamp) * 1000).toISOString();
+  console.log(
+    `  #${op.opId} ${(OPERATION[op.opType] ?? "?").padEnd(8)} ${assetIdToUuid(op.assetId)}  ${time}  from ${who(op.from)} to ${who(op.to)}`,
+  );
+}
