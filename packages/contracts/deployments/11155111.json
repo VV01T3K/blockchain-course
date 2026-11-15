@@ -1,9 +1,9 @@
 {
   "chainId": 11155111,
   "chainName": "Sepolia",
-  "address": "0x3c8b86a41fc4b698d7677eb33632688b079518d4",
+  "address": "0x57219a5e419bac27ba31b6177e521712df33cd56",
   "issuer": "0x56AC06dc4067AAd6f3b6985E54dBC66fC20fFB81",
-  "transactionHash": "0x9503473ed1b76771aca62618e2be58aeda3c116fc723dd2b8bc8fcf302a33790",
-  "blockNumber": 12138524,
-  "deployedAt": "2026-11-15T06:42:37.884Z"
+  "transactionHash": "0x2995e67cc9c66ac6435c11fce78a06dd436b91e81c79b95b66553aaaaeba7c65",
+  "blockNumber": 12140022,
+  "deployedAt": "2026-11-15T11:46:52.478Z"
 }

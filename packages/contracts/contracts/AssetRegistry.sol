@@ -44,6 +44,7 @@ contract AssetRegistry {
     uint256 public operationCount;
 
     mapping(bytes16 assetId => Asset) private _assets;
+    bytes16[] private _assetIds;
     mapping(bytes16 assetId => Operation[]) private _history;
 
     event Issued(uint256 indexed opId, bytes16 indexed assetId, address indexed to, string label);
@@ -69,6 +70,7 @@ contract AssetRegistry {
         if (_assets[assetId].status != Status.NONE) revert AssetAlreadyExists(assetId);
 
         _assets[assetId] = Asset({owner: to, status: Status.ACTIVE, label: label});
+        _assetIds.push(assetId);
 
         uint256 opId = _record(OperationType.ISSUE, assetId, address(0), to);
         emit Issued(opId, assetId, to, label);
@@ -113,6 +115,20 @@ contract AssetRegistry {
     /// @notice Status of an asset; NONE if it does not exist.
     function statusOf(bytes16 assetId) external view returns (Status) {
         return _assets[assetId].status;
+    }
+
+    /// @notice Number of assets ever issued.
+    function assetCount() external view returns (uint256) {
+        return _assetIds.length;
+    }
+
+    /// @notice Every asset with its id, in the order they were issued.
+    function getAllAssets() external view returns (bytes16[] memory ids, Asset[] memory assets) {
+        ids = _assetIds;
+        assets = new Asset[](ids.length);
+        for (uint256 i = 0; i < ids.length; i++) {
+            assets[i] = _assets[ids[i]];
+        }
     }
 
     /// @notice Full history of an asset, oldest operation first.

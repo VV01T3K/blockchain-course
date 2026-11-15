@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "compile": "bun --bun hardhat compile",
-    "test": "bun --bun hardhat compile && bun test",
+    "compile": "bun --bun hardhat compile && bun scripts/export-abi.ts",
+    "test": "bun run compile && bun test",
     "typecheck": "tsc --noEmit",
     "chain": "bun --bun hardhat node"
   },
@@ -15,5 +15,8 @@
     "solc": "0.8.38",
     "typescript": "^7.0.2",
     "viem": "^2.57.19"
+  },
+  "exports": {
+    ".": "./src/index.ts"
   }
 }

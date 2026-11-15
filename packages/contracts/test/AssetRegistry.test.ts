@@ -429,10 +429,48 @@ describe("level 5.0", () => {
   });
 });
 
+describe("listing", () => {
+  test("all assets are listed in issue order with their current state", async () => {
+    const { registry, alice, bob, charlie, issue, transfer, redeem } = ctx;
+    const first = await issue(alice.address, "first");
+    const second = await issue(bob.address, "second");
+    await transfer(alice, first, charlie.address);
+    await redeem(bob, second);
+
+    const [ids, assets] = await registry.read.getAllAssets();
+
+    expect(ids).toEqual([first, second]);
+    expect(assets.map((a) => [getAddress(a.owner), a.status, a.label])).toEqual([
+      [charlie.address, Status.ACTIVE, "first"],
+      [bob.address, Status.REDEEMED, "second"],
+    ]);
+    expect(await registry.read.assetCount()).toBe(2n);
+  });
+
+  test("a rejected issue adds nothing to the list", async () => {
+    const { registry, alice, issue } = ctx;
+    const first = await issue(alice.address);
+    await expect(registry.write.issue([first, alice.address, "again"])).rejects.toThrow(
+      /AssetAlreadyExists/,
+    );
+
+    expect((await registry.read.getAllAssets())[0]).toEqual([first]);
+  });
+});
+
 describe("deployment", () => {
   test("the deployer is the issuer and the registry starts empty", async () => {
     const { registry, issuerWallet } = ctx;
     expect(getAddress(await registry.read.issuer())).toBe(getAddress(issuerWallet.account.address));
     expect(await registry.read.operationCount()).toBe(0n);
+    expect(await registry.read.getAllAssets()).toEqual([[], []]);
+  });
+});
+
+describe("exported ABI", () => {
+  test("src/abi.ts matches the compiled contract", async () => {
+    const { assetRegistryAbi } = await import("../src/index.ts");
+    const artifact = await import("../artifacts/contracts/AssetRegistry.sol/AssetRegistry.json");
+    expect(assetRegistryAbi as unknown).toEqual(artifact.abi);
   });
 });
