@@ -1,0 +1,81 @@
+import { join } from "node:path";
+import { LOCAL_ISSUER_KEY, assetRegistryAbi, assetRegistryBytecode } from "@blockchain-course/contracts";
+import { type Address, createPublicClient, createTestClient, createWalletClient, http, parseEther, publicActions } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { hardhat } from "viem/chains";
+import type { Endpoint, Registry } from "../src/lib/chain.ts";
+
+const CONTRACTS_DIR = join(import.meta.dir, "..", "..", "..", "packages", "contracts");
+
+export const DEAD_URL = "http://127.0.0.1:1";
+
+export function endpointAt(id: string, url: string): Endpoint {
+  return { id, name: id, url, enabled: true };
+}
+
+export async function waitUntil(check: () => Promise<boolean>, what: string, timeoutMs = 10_000, ms = 20) {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(ms);
+  }
+}
+
+async function spawnNode(): Promise<{ url: string; child: Bun.Subprocess }> {
+  for (let attempt = 1; ; attempt++) {
+    const port = 20_000 + Math.floor(Math.random() * 20_000);
+    const url = `http://127.0.0.1:${port}`;
+    const child = Bun.spawn(["bun", "--bun", "hardhat", "node", "--port", String(port)], {
+      cwd: CONTRACTS_DIR,
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const probe = createPublicClient({ transport: http(url, { retryCount: 0 }) });
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        await probe.getChainId();
+        return { url, child };
+      } catch {
+        // Not up yet, or the port belongs to something else.
+      }
+      // Exited early: most likely the port was in use. Try another one.
+      if (child.exitCode !== null || child.signalCode !== null) break;
+      if (Date.now() > deadline) {
+        child.kill();
+        throw new Error("local chain did not start within 30 s");
+      }
+      await Bun.sleep(100);
+    }
+    if (attempt >= 5) throw new Error(`local chain exited on start ${attempt} times`);
+  }
+}
+
+export async function startLocalChain() {
+  const { url, child } = await spawnNode();
+
+  const issuer = privateKeyToAccount(LOCAL_ISSUER_KEY);
+  const admin = createTestClient({ chain: hardhat, mode: "hardhat", transport: http(url) }).extend(publicActions);
+  const wallet = createWalletClient({ account: issuer, chain: hardhat, transport: http(url) });
+
+  return {
+    url,
+    admin,
+    issuer,
+    endpoint: (id: string, endpointUrl = url) => endpointAt(id, endpointUrl),
+    deadEndpoint: (id = "dead") => endpointAt(id, DEAD_URL),
+    async deploy(): Promise<Registry & { blockNumber: bigint }> {
+      const hash = await wallet.deployContract({ abi: assetRegistryAbi, bytecode: assetRegistryBytecode });
+      const receipt = await admin.waitForTransactionReceipt({ hash, pollingInterval: 50 });
+      return { chain: hardhat, address: receipt.contractAddress as Address, blockNumber: receipt.blockNumber };
+    },
+    async newUser() {
+      const account = privateKeyToAccount(generatePrivateKey());
+      await admin.setBalance({ address: account.address, value: parseEther("1") });
+      return account;
+    },
+    stop() {
+      child.kill();
+    },
+  };
+}
