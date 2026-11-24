@@ -173,6 +173,7 @@ describe("authorization and replay (T7, T8)", () => {
     const outcome = await sendPrepared(registry, [rpc1], tx);
 
     expect(outcome).toMatchObject({ outcome: "REJECTED", stage: "refused" });
+    expect(outcome.outcome === "REJECTED" && outcome.reason).toMatch(/^the transaction has no signature \(/);
     expect(await state(a2)).toEqual([alice.address, "ACTIVE"]);
   });
 
