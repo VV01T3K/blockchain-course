@@ -28,3 +28,9 @@ export type PreparedItem = {
 };
 
 export const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+
+export const NOT_SENT: Outcome = {
+  outcome: "FAILED",
+  reason: "the page was reloaded before the transaction was sent",
+  hash: null,
+};

@@ -835,6 +835,16 @@ export async function sendPrepared(
   }
 }
 
+export async function resolveTransaction(
+  registry: Registry,
+  endpoints: Endpoint[],
+  hash: Hex,
+  context: { from?: Address; nonce?: number } = {},
+): Promise<Outcome | null> {
+  const { pollMs } = timing(registry, {});
+  return track(registry, endpoints, { hash, ...context }, Date.now(), pollMs);
+}
+
 export async function executeOperation(
   registry: Registry,
   endpoints: Endpoint[],
