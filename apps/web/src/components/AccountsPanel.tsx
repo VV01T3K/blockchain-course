@@ -60,6 +60,12 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
   const submitImport = (role: Role) => {
     try {
       const key = parsePrivateKey(text);
+      if (keys[role] && keys[role] !== key) {
+        const replace = confirm(
+          `Replace ${role}'s key? The current key exists only in this browser; without it, ${role}'s licenses and ETH cannot be used.`,
+        );
+        if (!replace) return;
+      }
       setKeys((previous) => ({ ...previous, [role]: key }));
       setImporting(null);
       setText("");

@@ -15,6 +15,19 @@ export function LogPanel({ registry, entries, setEntries }: Props) {
       title="Results"
       hint="Every transaction sent from this browser, newest first."
       className="results"
+      actions={
+        entries.length > 0 ? (
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              if (confirm("Clear the results? Pending transactions will no longer be followed.")) setEntries([]);
+            }}
+          >
+            Clear
+          </button>
+        ) : null
+      }
     >
       {entries.length === 0 ? (
         <p className="empty">No transactions yet. Results appear here as soon as you send one.</p>

@@ -61,6 +61,19 @@ export function PreparedPanel(props: Props) {
     <Section
       title="Prepared transactions"
       hint="Sign now, send the exact bytes later through any endpoint, as often as you like."
+      actions={
+        items.length > 0 ? (
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              if (confirm("Delete all prepared transactions? Their signed bytes cannot be recovered.")) setItems([]);
+            }}
+          >
+            Clear
+          </button>
+        ) : null
+      }
     >
       <PrepareForm {...props} />
 
@@ -89,6 +102,18 @@ export function PreparedPanel(props: Props) {
                         <span className="num">#{number}</span> {item.title}
                       </span>
                     </label>
+                    <button
+                      type="button"
+                      className="link"
+                      aria-label={`Remove prepared transaction #${number}`}
+                      onClick={() => {
+                        if (confirm(`Delete prepared transaction #${number}? Its signed bytes cannot be recovered.`)) {
+                          setItems((previous) => previous.filter((p) => p.id !== item.id));
+                        }
+                      }}
+                    >
+                      Remove
+                    </button>
                   </div>
                   <dl className="facts compact">
                     <div>
