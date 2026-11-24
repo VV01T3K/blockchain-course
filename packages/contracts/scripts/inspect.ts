@@ -5,6 +5,7 @@ import {
   BaseError,
   type Chain,
   ContractFunctionRevertedError,
+  ContractFunctionZeroDataError,
   type Hex,
   type PublicClient,
   createPublicClient,
@@ -215,6 +216,102 @@ try {
 }
 console.log(`License:   ${header.label} (${assetIdToUuid(assetId)})`);
 console.log(`Owner:     ${who(header.owner)}, status ${STATUS[header.status]} (via ${header.via})`);
+
+type State = { owner: Address; status: number } | "not issued" | "not deployed";
+type Reading = { number: bigint; hash: Hex; state: State } | { error: string };
+
+async function stateAt(client: PublicClient, blockNumber: bigint): Promise<State> {
+  if (blockNumber < contract.blockNumber) return "not deployed";
+  try {
+    const asset = await client.readContract({ address, abi, functionName: "getAsset", args: [assetId], blockNumber });
+    return { owner: asset.owner, status: asset.status };
+  } catch (error) {
+    if (contractError(error) === "AssetNotFound") return "not issued";
+    // No code at that block: the contract was deployed later.
+    if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionZeroDataError)) {
+      return "not deployed";
+    }
+    throw error;
+  }
+}
+
+async function reading(fn: () => Promise<{ number: bigint | null; hash: Hex | null }>, client: PublicClient): Promise<Reading> {
+  try {
+    const block = await fn();
+    if (block.number === null || block.hash === null) return { error: "the endpoint returned a pending block" };
+    return { number: block.number, hash: block.hash, state: await stateAt(client, block.number) };
+  } catch (error) {
+    return { error: describe(error) };
+  }
+}
+
+const showState = (s: State) =>
+  typeof s === "string"
+    ? s === "not issued"
+      ? "the license is not issued yet at this block"
+      : "the contract is not deployed yet at this block"
+    : `owner ${who(s.owner)}, status ${STATUS[s.status]}`;
+const key = (s: State) => (typeof s === "string" ? s : `${getAddress(s.owner)}|${s.status}`);
+const showReading = (label: string, r: Reading) =>
+  "error" in r ? `  ${label}: could not be read: ${r.error}` : `  ${label} ${r.number} (${r.hash}): ${showState(r.state)}`;
+
+const views = await Promise.all(
+  endpoints.map(async ({ name, client }) => ({
+    name,
+    client,
+    latest: await reading(() => client.getBlock({ blockTag: "latest" }), client),
+    finalized: await reading(() => client.getBlock({ blockTag: "finalized" }), client),
+  })),
+);
+
+for (const view of views) {
+  console.log(`\nEndpoint ${view.name}`);
+  console.log(showReading("newest block", view.latest));
+  console.log(showReading("final block ", view.finalized));
+}
+
+console.log("\nVerdict");
+const latest = views.flatMap((v) => ("error" in v.latest ? [] : [v.latest]));
+if (latest.length < 2) {
+  console.log(`  Latest:    only ${latest.length} endpoint(s) answered; nothing to compare.`);
+} else {
+  const agree = new Set(latest.map((r) => key(r.state))).size === 1;
+  const heights = latest.map((r) => r.number).join(", ");
+  console.log(
+    agree
+      ? `  Latest:    all ${latest.length} endpoints report the same owner and status (newest blocks ${heights}).`
+      : `  Latest:    endpoints DISAGREE (newest blocks ${heights}; they may simply be at different heights).`,
+  );
+}
+
+const finalized = views.flatMap((v) => ("error" in v.finalized ? [] : [{ ...v, final: v.finalized }]));
+if (finalized.length < 2) {
+  console.log(`  Finalized: only ${finalized.length} endpoint(s) reported a final block; nothing to compare.`);
+} else {
+  // Endpoints may be at different final heights; compare them at one both have.
+  const shared = finalized.reduce((min, v) => (v.final.number < min ? v.final.number : min), finalized[0]!.final.number);
+  const atShared = await Promise.all(
+    finalized.map(async (v) => ({ name: v.name, reading: await reading(() => v.client.getBlock({ blockNumber: shared }), v.client) })),
+  );
+  const answered = atShared.flatMap((a) => ("error" in a.reading ? [] : [{ name: a.name, ...a.reading }]));
+  for (const a of atShared) {
+    if ("error" in a.reading) console.log(`  Finalized: ${a.name} could not be read at block ${shared}: ${a.reading.error}`);
+  }
+  if (answered.length < 2) {
+    console.log(`  Finalized: fewer than 2 endpoints could be read at block ${shared}; nothing to compare.`);
+  } else {
+    const sameHash = new Set(answered.map((a) => a.hash)).size === 1;
+    const sameState = new Set(answered.map((a) => key(a.state))).size === 1;
+    if (sameHash && sameState) {
+      console.log(
+        `  Finalized: all ${answered.length} endpoints agree at block ${shared} (${answered[0]!.hash}): ${showState(answered[0]!.state)}.`,
+      );
+    } else {
+      console.log(`  Finalized: endpoints DISAGREE at block ${shared}:`);
+      for (const a of answered) console.log(`    ${a.name}: hash ${a.hash}, ${showState(a.state)}`);
+    }
+  }
+}
 
 const { value: history, via } = await firstAnswer("the history", (c) =>
   c.readContract({ address, abi, functionName: "getHistory", args: [assetId] }),

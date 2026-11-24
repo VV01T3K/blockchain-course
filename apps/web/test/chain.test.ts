@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assetRegistryAbi } from "@blockchain-course/contracts";
 import { type Hex, encodeFunctionData, keccak256, parseEther, parseGwei, parseTransaction } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
@@ -593,4 +596,77 @@ describe("misbehaving endpoints (T12)", () => {
       second.stop();
     }
   });
+});
+
+describe("command-line inspector", () => {
+  const SCRIPT = join(import.meta.dir, "..", "..", "..", "packages", "contracts", "scripts", "inspect.ts");
+  let proxy: ReturnType<typeof startProxy>;
+  beforeAll(() => {
+    proxy = startProxy(chain.url);
+  });
+  afterAll(() => proxy.stop());
+
+  const inspect = async (args: string[], env: Record<string, string>) => {
+    const cwd = mkdtempSync(join(tmpdir(), "inspect-"));
+    const child = Bun.spawn(["bun", SCRIPT, ...args, "--address", registry.address], {
+      cwd,
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { stdout, stderr, code, cwd };
+  };
+
+  test("works through the second endpoint when RPC_URL is down, and names known addresses", async () => {
+    const a1 = await issue(alice, "INS");
+    await run(alice, { kind: "transfer", assetId: a1, to: bob.address });
+
+    const result = await inspect([assetIdToUuid(a1)], {
+      RPC_URL: DEAD_URL,
+      RPC_URL_2: chain.url,
+      ALICE: alice.address,
+      BOB: bob.address,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`Owner:     Bob (${bob.address}), status ACTIVE`);
+    expect(result.stdout).toMatch(/#2 TRANSFER .* from Alice \(0x[0-9a-fA-F]{40}\) to Bob/);
+    expect(result.stdout).toContain(assetIdToUuid(a1));
+    expect(result.stdout).toMatch(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+  }, 30_000);
+
+  test("skips an endpoint on another chain and compares the rest, latest and final", async () => {
+    const a1 = await issue(alice);
+    proxy.handle((call) => (call.method === "eth_chainId" ? rpcResult(call, "0x1") : undefined));
+    const names = join(mkdtempSync(join(tmpdir(), "names-")), "names.json");
+    writeFileSync(names, JSON.stringify({ Alice: alice.address }));
+
+    const result = await inspect([assetIdToUuid(a1), "--names", names], {
+      RPC_URLS: `${proxy.url},${chain.url},${chain.url.replace("127.0.0.1", "localhost")}`,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("serves chain 1, not 31337; it is skipped");
+    expect(result.stdout).toMatch(/Latest: +all 2 endpoints report the same owner and status/);
+    expect(result.stdout).toMatch(/Finalized: all 2 endpoints agree at block \d+/);
+    expect(result.stdout).toContain(`Alice (${alice.address})`);
+  }, 30_000);
+
+  test("refuses a label that more than one license has", async () => {
+    const first = await issue(alice, "TWIN");
+    const second = await issue(bob, "TWIN");
+
+    const result = await inspect(["TWIN"], { RPC_URL: chain.url });
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('2 licenses have the label "TWIN"');
+    expect(result.stderr).toContain(assetIdToUuid(first));
+    expect(result.stderr).toContain(assetIdToUuid(second));
+  }, 30_000);
 });
