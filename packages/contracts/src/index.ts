@@ -12,6 +12,8 @@ export const SUPPORTED_CHAINS: readonly Chain[] = [
   hardhat,
 ];
 
+export const PUBLIC_SEPOLIA_RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+
 export const LOCAL_ISSUER_KEY: Hex =
   "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 

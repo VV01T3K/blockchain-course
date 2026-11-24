@@ -13,12 +13,14 @@ import {
   ContractFunctionZeroDataError,
   type Hex,
   HttpRequestError,
+  InternalRpcError,
   LimitExceededRpcError,
   type PublicClient,
   ResourceUnavailableRpcError,
   TimeoutError,
   TransactionReceiptNotFoundError,
   type TransactionSerialized,
+  UnknownRpcError,
   createPublicClient,
   decodeFunctionData,
   encodeFunctionData,
@@ -123,6 +125,12 @@ const isTransportFailure = (e: unknown): e is Error =>
 const isDefiniteNodeFailure = (e: unknown): e is Error =>
   e instanceof TimeoutError || e instanceof LimitExceededRpcError || e instanceof ResourceUnavailableRpcError;
 
+const isAmbiguousNodeFailure = (e: unknown): e is Error =>
+  e instanceof InternalRpcError || e instanceof UnknownRpcError;
+
+const TX_REJECTION_PATTERN =
+  /revert|VM Exception|nonce too low|nonce has already been used|already known|insufficient funds|intrinsic gas|invalid sender|replacement transaction underpriced|max fee per gas|rlp|typed transaction|signature/i;
+
 const FAILING_HTTP_STATUS = [401, 402, 403, 404, 408, 429];
 
 export function isEndpointFailure(error: unknown): boolean {
@@ -135,6 +143,9 @@ export function isEndpointFailure(error: unknown): boolean {
     if (status === undefined || status >= 500 || FAILING_HTTP_STATUS.includes(status)) return true;
   }
   if (findCause(error, isDefiniteNodeFailure) !== null || findCause(error, isTransportFailure) !== null) return true;
+  if (findCause(error, isAmbiguousNodeFailure) !== null) {
+    return !TX_REJECTION_PATTERN.test(describeError(error));
+  }
   return false;
 }
 

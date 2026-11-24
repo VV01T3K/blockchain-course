@@ -4,6 +4,7 @@ import { type Hex, encodeFunctionData, keccak256, parseEther, parseGwei, parseTr
 import type { PrivateKeyAccount } from "viem/accounts";
 import {
   type Endpoint,
+  EndpointRejectionError,
   type Operation,
   type PreparedTransaction,
   type Registry,
@@ -11,6 +12,7 @@ import {
   clientFor,
   compareEndpoints,
   executeOperation,
+  isEndpointFailure,
   listAssets,
   newAssetId,
   readAsset,
@@ -26,7 +28,7 @@ import {
   withFailover,
 } from "../src/lib/chain.ts";
 import { parsePrivateKey, sanitizeKeyStore } from "../src/lib/identities.ts";
-import { startLocalChain } from "./localChain.ts";
+import { DEAD_URL, rpcError, rpcResult, startLocalChain, startProxy, waitUntil } from "./localChain.ts";
 
 let chain: Awaited<ReturnType<typeof startLocalChain>>;
 let registry: Registry;
@@ -496,5 +498,99 @@ describe("payments", () => {
     const outcome = await sendEth(registry, [rpc1], broke, alice.address, parseEther("1"));
 
     expect(outcome).toMatchObject({ outcome: "FAILED", hash: null });
+  });
+});
+
+describe("misbehaving endpoints (T12)", () => {
+  let proxy: ReturnType<typeof startProxy>;
+  beforeAll(() => {
+    proxy = startProxy(chain.url);
+  });
+  afterAll(() => proxy.stop());
+  beforeEach(() => proxy.handle(null));
+
+  test("a rate limit (-32005) counts as the endpoint failing, so the next one is used", async () => {
+    const a1 = await issue(alice);
+    proxy.handle((call) => rpcError(call, -32005, "daily request limit reached"));
+
+    const read = await withFailover(registry, [proxy.endpoint("limited"), rpc2], (c) => readAsset(c, registry, a1));
+    const outcome = await run(alice, { kind: "transfer", assetId: a1, to: bob.address }, [proxy.endpoint("limited"), rpc2]);
+
+    expect(read.endpoint.id).toBe("rpc2");
+    expect(proxy.requests("eth_call")).toBeGreaterThan(0);
+    expect(outcome).toMatchObject({ outcome: "SUCCESS", endpoint: "rpc2" });
+  });
+
+  test("node errors (-32603, -32002), HTTP 402 and non-JSON answers are endpoint failures", async () => {
+    const answers: Record<string, () => Response> = {
+      internal: () => rpcError({ jsonrpc: "2.0", id: 1, method: "" }, -32603, "internal error"),
+      unavailable: () => rpcError({ jsonrpc: "2.0", id: 1, method: "" }, -32002, "resource unavailable"),
+      unpaid: () => new Response("payment required", { status: 402 }),
+      html: () => new Response("<html>maintenance</html>", { status: 200, headers: { "content-type": "text/html" } }),
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+      proxy.handle((call) => (call.method === "eth_blockNumber" ? answer() : undefined));
+      const error = await clientFor(registry, proxy.endpoint(name))
+        .getBlockNumber({ cacheTime: 0 })
+        .then(() => null, (e: unknown) => e);
+      expect({ name, failure: isEndpointFailure(error) }).toEqual({ name, failure: true });
+    }
+  });
+
+  test("a refusal names the endpoint that refused, not the first one in the list", async () => {
+    const a2 = await issue(alice);
+    const tx = await unsignedOperation(client(), registry, alice.address, {
+      kind: "transfer",
+      assetId: a2,
+      to: bob.address,
+    });
+
+    const outcome = await sendPrepared(registry, [chain.deadEndpoint("rpc1"), rpc2], tx);
+
+    expect(outcome).toMatchObject({ outcome: "REJECTED", stage: "refused", endpoint: "rpc2" });
+  });
+
+  test("a chain answer from withFailover carries the endpoint that gave it", async () => {
+    const error = await withFailover(registry, [chain.deadEndpoint("rpc1"), rpc2], (c) =>
+      c.readContract({ address: registry.address, abi: assetRegistryAbi, functionName: "getAsset", args: [newAssetId()] }),
+    ).then(() => null, (e: unknown) => e);
+
+    expect(error).toBeInstanceOf(EndpointRejectionError);
+    expect((error as EndpointRejectionError).endpoint.id).toBe("rpc2");
+  });
+
+  test("a short outage while waiting for the block does not end the wait", async () => {
+    const a1 = await issue(alice);
+    let sent = false;
+    let blips = 0;
+    proxy.handle((call) => {
+      if (call.method === "eth_sendRawTransaction") sent = true;
+      else if (sent && call.method === "eth_getTransactionReceipt" && blips < 3) {
+        blips++;
+        return new Response("bad gateway", { status: 502 });
+      }
+      return undefined;
+    });
+
+    const outcome = await run(alice, { kind: "transfer", assetId: a1, to: bob.address }, [proxy.endpoint("flaky")]);
+
+    expect(blips).toBe(3);
+    expect(outcome).toMatchObject({ outcome: "SUCCESS", endpoint: "flaky" });
+  });
+
+  test("JSON-RPC -32603 nonce refusal does not fail over to the second endpoint", async () => {
+    const a4 = await issue(alice);
+    const tx = await signOperation(client(), registry, alice, { kind: "transfer", assetId: a4, to: bob.address });
+    proxy.handle((call) =>
+      call.method === "eth_sendRawTransaction" ? rpcError(call, -32603, "nonce too low") : undefined,
+    );
+    const second = startProxy(chain.url);
+    try {
+      const outcome = await sendPrepared(registry, [proxy.endpoint("primary"), second.endpoint("backup")], tx);
+      expect(outcome).toMatchObject({ outcome: "REJECTED", stage: "refused", endpoint: "primary" });
+      expect(second.requests("eth_sendRawTransaction")).toBe(0);
+    } finally {
+      second.stop();
+    }
   });
 });

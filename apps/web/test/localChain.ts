@@ -79,3 +79,59 @@ export async function startLocalChain() {
     },
   };
 }
+
+export type RpcCall = { jsonrpc: "2.0"; id: number | string; method: string; params?: unknown[] };
+
+export type ProxyHandler = (
+  call: RpcCall,
+  forward: (call: RpcCall) => Promise<{ result?: unknown; error?: unknown }>,
+) => Response | Promise<Response | undefined> | undefined;
+
+export function rpcError(call: RpcCall, code: number, message: string): Response {
+  return Response.json({ jsonrpc: "2.0", id: call.id, error: { code, message } });
+}
+
+export function rpcResult(call: RpcCall, result: unknown): Response {
+  return Response.json({ jsonrpc: "2.0", id: call.id, result });
+}
+
+export function startProxy(target: string) {
+  const counts = new Map<string, number>();
+  let handler: ProxyHandler | null = null;
+
+  const forward = async (call: RpcCall) => {
+    const response = await fetch(target, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(call),
+    });
+    return (await response.json()) as { result?: unknown; error?: unknown };
+  };
+
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const call = (await request.json()) as RpcCall;
+      counts.set(call.method, (counts.get(call.method) ?? 0) + 1);
+      const answer = await handler?.(call, forward);
+      if (answer) return answer;
+      return Response.json({ jsonrpc: "2.0", id: call.id, ...(await forward(call)) });
+    },
+  });
+  const url = `http://127.0.0.1:${server.port}`;
+
+  return {
+    url,
+    endpoint: (id: string) => endpointAt(id, url),
+    requests: (method?: string) =>
+      method ? (counts.get(method) ?? 0) : [...counts.values()].reduce((a, b) => a + b, 0),
+    handle(next: ProxyHandler | null) {
+      handler = next;
+      counts.clear();
+    },
+    stop() {
+      server.stop(true);
+    },
+  };
+}

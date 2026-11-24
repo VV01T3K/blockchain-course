@@ -1,5 +1,6 @@
 import {
   type Deployment,
+  PUBLIC_SEPOLIA_RPC,
   SUPPORTED_CHAINS,
   rpcUrlsFromEnv,
 } from "@blockchain-course/contracts";
@@ -15,6 +16,15 @@ const deployments = Object.values(
   }),
 );
 
+function isLocalUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
 export function endpointHost(url: string): string {
   try {
     return new URL(url).host;
@@ -26,6 +36,9 @@ export function endpointHost(url: string): string {
 export function defaultEndpoints(env: Record<string, string | undefined> = import.meta.env): Endpoint[] {
   const urls = rpcUrlsFromEnv(env);
   if (urls.length === 0) urls.push("http://127.0.0.1:8545");
+  if (urls.length === 1 && !isLocalUrl(urls[0]!) && urls[0] !== PUBLIC_SEPOLIA_RPC) {
+    urls.push(PUBLIC_SEPOLIA_RPC);
+  }
   return urls.map((url, i) => ({
     id: `rpc${i + 1}`,
     name: `RPC ${i + 1}`,

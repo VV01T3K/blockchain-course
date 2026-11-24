@@ -15,6 +15,7 @@ import {
 } from "viem";
 import {
   type Deployment,
+  PUBLIC_SEPOLIA_RPC,
   SUPPORTED_CHAINS,
   assetIdToUuid,
   assetRegistryAbi as abi,
@@ -84,7 +85,20 @@ if (configured.length === 0) {
   throw new Error("RPC_URL is not set. Copy .env.example to .env and fill it in.");
 }
 
+const isLocalUrl = (url: string) => {
+  try {
+    const h = new URL(url).hostname;
+    return h === "127.0.0.1" || h === "localhost" || h === "::1";
+  } catch {
+    return false;
+  }
+};
+
+// Add the public Sepolia fallback when all configured URLs are remote.
 const bootstrap = [...configured];
+if (!configured.some(isLocalUrl) && !bootstrap.includes(PUBLIC_SEPOLIA_RPC)) {
+  bootstrap.push(PUBLIC_SEPOLIA_RPC);
+}
 
 async function detect(urls: string[]): Promise<{ chain: Chain; live: string[]; down: string[] }> {
   const answers = await Promise.all(
@@ -116,6 +130,7 @@ async function detect(urls: string[]): Promise<{ chain: Chain; live: string[]; d
 
 const { chain, live, down } = await detect(bootstrap);
 const urls = [...live, ...down];
+if (chain.id === 11155111 && !urls.includes(PUBLIC_SEPOLIA_RPC)) urls.push(PUBLIC_SEPOLIA_RPC);
 const endpoints: Endpoint[] = urls.map((url) => ({
   name: host(url),
   client: createPublicClient({ chain, transport: http(url, { retryCount: 1, timeout: 15_000 }) }),
