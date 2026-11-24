@@ -8,9 +8,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createPublicClient, createWalletClient, formatEther, http } from "viem";
+import { createPublicClient, createWalletClient, formatEther, formatGwei, http } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import artifact from "../artifacts/contracts/AssetRegistry.sol/AssetRegistry.json" with { type: "json" };
+import { type Deployment, assetRegistryAbi, assetRegistryBytecode } from "../src/index.ts";
 import { detectChain, requireEnv, requirePrivateKey } from "./env.ts";
 
 const rpcUrl = requireEnv("RPC_URL");
@@ -24,13 +24,28 @@ const balance = await publicClient.getBalance({ address: account.address });
 console.log(`Chain:    ${chain.name} (${chain.id})`);
 console.log(`Deployer: ${account.address}`);
 console.log(`Balance:  ${formatEther(balance)} ETH`);
-if (balance === 0n) {
-  throw new Error("The deployer account has no ETH to pay for the deployment.");
+
+// Refuse up front if the account cannot pay the worst-case fee, instead of
+// letting the endpoint reject the transaction with a less clear message.
+const [gas, fees] = await Promise.all([
+  publicClient.estimateGas({ account: account.address, data: assetRegistryBytecode }),
+  publicClient.estimateFeesPerGas(),
+]);
+const cost = gas * fees.maxFeePerGas;
+console.log(`Cost:     up to ${formatEther(cost)} ETH (${gas} gas at ${formatGwei(fees.maxFeePerGas)} gwei)`);
+if (balance < cost) {
+  throw new Error(
+    `The deployer account has ${formatEther(balance)} ETH but the deployment may cost up to ` +
+      `${formatEther(cost)} ETH. Send at least ${formatEther(cost - balance)} ETH more to ${account.address}.`,
+  );
 }
 
 const hash = await walletClient.deployContract({
-  abi: artifact.abi,
-  bytecode: artifact.bytecode as `0x${string}`,
+  abi: assetRegistryAbi,
+  bytecode: assetRegistryBytecode,
+  gas,
+  maxFeePerGas: fees.maxFeePerGas,
+  maxPriorityFeePerGas: fees.maxPriorityFeePerGas,
 });
 console.log(`Transaction: ${hash}`);
 
@@ -39,7 +54,7 @@ if (receipt.status !== "success" || !receipt.contractAddress) {
   throw new Error(`Deployment failed (transaction ${hash}).`);
 }
 
-const deployment = {
+const deployment: Deployment = {
   chainId: chain.id,
   chainName: chain.name,
   address: receipt.contractAddress,

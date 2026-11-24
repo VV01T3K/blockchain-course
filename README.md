@@ -52,7 +52,7 @@ Run from the repository root.
 | `bun run test` | Run all tests on a local simulated chain |
 | `bun run typecheck` | Type-check the TypeScript code |
 | `bun run deploy` | Deploy a fresh, empty contract to the chain behind `RPC_URL` |
-| `bun run inspect [uuid or label]` | Read an asset straight from the chain, without the web app |
+| `bun run inspect [uuid or label] [--names file.json]` | Read an asset straight from the chain through every endpoint, without the web app |
 | `bun run account` | Create the deployer account in `.env` (if missing) and print its address |
 | `bun run chain` | Start a local simulated chain on `http://127.0.0.1:8545` |
 | `bun run compile` | Compile the contract and regenerate its typed interface |
@@ -70,7 +70,7 @@ Run from the repository root.
 7. In the app, under **Accounts**:
    - import the Issuer key (the `DEPLOYER_PRIVATE_KEY` value from `.env`),
    - click **Create keys for Alice, Bob, Charlie**,
-   - click **Send 0.003 ETH for fees** for each of the three.
+   - click **Fund Alice, Bob & Charlie** (0.01 ETH each, sent one after another).
 
 Every deployment is a new, empty registry. Running `bun run deploy` again and
 reloading the app is how the system is reset to a clean state. The users' keys
@@ -87,7 +87,7 @@ RPC_URL=http://127.0.0.1:8545 bun run dev       # terminal 2
 ```
 
 The key above is Hardhat's public test key and is only valid on the local
-chain. In the app, click **Use the local test issuer**.
+chain. In the app, click **Use the local test Issuer**.
 
 ## Layout
 
@@ -135,26 +135,26 @@ signed bytes.
 
 ## Demonstration guide
 
-Before starting: `bun run deploy`, reload the app, check that the three users
-have ETH for fees. The **Results** panel shows SUCCESS, REJECTED or FAILED for
+Before starting: `bun run deploy`, reload the app, and under **Accounts** press
+**Fund Alice, Bob & Charlie** so the three users have ETH for fees. The **Results** panel shows SUCCESS, REJECTED or FAILED for
 every operation. A real operation takes about 15 seconds to be included.
 
 | Test | In the app |
 | --- | --- |
-| T1 | **Licenses**: label `L1`, for Alice, **Issue**. The row shows the UUID, owner and status. |
-| T2 | The **Owner** column of the row; **Details** reads it again from every endpoint. |
-| T3 | Acting as Alice: choose "to Bob", **Transfer**. |
-| T4 | Acting as Charlie: choose "to Charlie", **Transfer**. Result: REJECTED, `NotOwner`. |
-| T5 | Acting as Bob: **Redeem**. |
-| T6 | Acting as Bob: **Redeem** again, then **Transfer** to Charlie. Both REJECTED, `AssetNotActive`. |
-| T7 | Issue `L2` for Alice. **Accounts** > **Show key** shows where Alice's key lives. Under **Signed operations**, sign "Transfer L2 to Bob" as *Nobody*, as *Charlie*, then as *Alice*, pressing **Send** on each. |
-| T8 | On the third item from T7, press **Send the same bytes again**. |
-| T9 | Issue `L3`, pass it Alice > Bob > Charlie, Charlie redeems. **Details** shows the history. |
-| T10 | Close the browser tab. Run `bun run inspect L3`, or open the contract on Etherscan. |
-| T11 | Issue `L4`, transfer to Bob. **Details** shows the state as read from each endpoint. `bun run inspect L4` shows the same from the terminal. |
-| T12 | **Endpoints**: switch off RPC 1. Acting as Bob, transfer `L4` to Charlie; the result says "sent via RPC 2". Confirm with `bun run inspect L4` or Etherscan. |
-| T13 | Issue `L5` for Alice. Under **Signed operations**, sign "L5 to Bob" and "L5 to Charlie" as Alice before sending either (both show the same account nonce). Set one to RPC 2, tick both, **Send the 2 selected at the same time**. |
-| T14 | After T13, wait about 15 minutes for finality. **Details** of `L5` and `bun run inspect L5` show the owner at the final block and that block's identifier, from each endpoint. |
+| T1 | **Licenses**: label `A1`, owner Alice, **Issue as Issuer**. The row shows the UUID, owner and status. |
+| T2 | Paste the UUID into **Look up by UUID** (reads `ownerOf` directly), or open **Details** to read it from every endpoint. |
+| T3 | **Sign transfer & redeem as** Alice: choose "to Bob", **Transfer**. |
+| T4 | Sign as Charlie: choose "to Charlie", **Transfer**. Result: REJECTED, `NotOwner`. |
+| T5 | Sign as Bob: **Redeem**. |
+| T6 | Sign as Bob: **Redeem** again, then **Transfer** to Charlie. Both REJECTED, `AssetNotActive`. |
+| T7 | Issue `A2` for Alice. **Accounts** shows where Alice's key lives (masked; **Reveal** shows it). Under **Prepared transactions**, prepare "Transfer A2 to Bob" with signer *Nobody* (**Build unsigned**), *Charlie* and *Alice* (**Sign only**); each shows the signer recovered from its bytes. Press **Send** on each. |
+| T8 | On the third item from T7, press **Resend**. |
+| T9 | Issue `A3`, pass it Alice > Bob > Charlie, Charlie redeems. **Details** shows the history. |
+| T10 | Close the browser tab. Run `bun run inspect A3`, or open the contract on Etherscan. |
+| T11 | Issue `A4`, transfer to Bob. **Details** shows the state as read from each endpoint, latest and finalized. `bun run inspect A4` shows the same from the terminal. |
+| T12 | **Endpoints**: untick RPC 1. Sign as Bob, transfer `A4` to Charlie; the result says "sent via RPC 2". Confirm with `bun run inspect A4` or Etherscan. |
+| T13 | Issue `A5` for Alice. Under **Prepared transactions**, sign "A5 to Bob" and "A5 to Charlie" as Alice before sending either; both are marked with the same nonce and default to different endpoints. Tick both, **Send 2 selected together**. |
+| T14 | After T13, wait about 15 minutes for finality. **Details** of `A5` (Finalized) and `bun run inspect A5` compare the owner, status and block hash at a finalized block every endpoint has. |
 
 The verification of a signature (T7) is done by the network itself: a
 transaction whose signature is missing or invalid is not accepted, and the
@@ -168,6 +168,6 @@ adjustments:
 
 - The Solidity compiler comes from the `solc` package and is referenced in
   `hardhat.config.ts`, because Hardhat's own compiler download fails on bun.
-  The `solc` version in `package.json` and the version in `hardhat.config.ts`
-  must be changed together.
+  `hardhat.config.ts` reads the version from the installed `solc` package, so
+  changing it in `package.json` is enough.
 - Tests use `bun test`, not `hardhat test`, which bun cannot run.

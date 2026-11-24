@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "bun --bun vite",
     "build": "bun --bun vite build",
-    "test": "bun run --filter '@blockchain-course/contracts' compile && bun test",
+    "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

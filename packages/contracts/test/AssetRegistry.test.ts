@@ -10,9 +10,7 @@ import {
   zeroAddress,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-
-const Status = { NONE: 0, ACTIVE: 1, REDEEMED: 2 } as const;
-const OpType = { ISSUE: 0, TRANSFER: 1, REDEEM: 2 } as const;
+import { AssetStatus as Status, OperationType as OpType } from "../src/index.ts";
 
 /** A random UUID as the 16-byte hex value the contract uses for asset ids. */
 function newAssetId(): Hex {

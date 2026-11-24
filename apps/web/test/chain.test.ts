@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { type Hex, keccak256, parseGwei } from "viem";
-import type { PrivateKeyAccount } from "viem/accounts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assetRegistryAbi } from "@blockchain-course/contracts";
-import { encodeFunctionData } from "viem";
+import { type Hex, encodeFunctionData, keccak256, parseEther, parseGwei, parseTransaction } from "viem";
+import type { PrivateKeyAccount } from "viem/accounts";
 import {
   type Endpoint,
+  EndpointRejectionError,
   type Operation,
   type PreparedTransaction,
   type Registry,
@@ -12,21 +15,29 @@ import {
   clientFor,
   compareEndpoints,
   executeOperation,
+  isEndpointFailure,
   listAssets,
   newAssetId,
   readAsset,
   readHistory,
   readIssuer,
+  readOwner,
+  recoverSigner,
+  resolveTransaction,
+  sendEth,
   sendPrepared,
   signOperation,
   unsignedOperation,
   uuidToAssetId,
   withFailover,
 } from "../src/lib/chain.ts";
-import { startLocalChain } from "./localChain.ts";
+import { parsePrivateKey, sanitizeKeyStore } from "../src/lib/identities.ts";
+import { DEAD_URL, rpcError, rpcResult, startLocalChain, startProxy, waitUntil } from "./localChain.ts";
 
 let chain: Awaited<ReturnType<typeof startLocalChain>>;
 let registry: Registry;
+/** The block the current registry was deployed in. */
+let deployedAt: bigint;
 let rpc1: Endpoint;
 let rpc2: Endpoint;
 let alice: PrivateKeyAccount;
@@ -36,14 +47,16 @@ let charlie: PrivateKeyAccount;
 beforeAll(async () => {
   chain = await startLocalChain();
   rpc1 = chain.endpoint("rpc1");
-  rpc2 = chain.endpoint("rpc2");
+  rpc2 = chain.endpoint("rpc2", chain.url.replace("127.0.0.1", "localhost"));
   alice = await chain.newUser();
   bob = await chain.newUser();
   charlie = await chain.newUser();
 });
 afterAll(() => chain.stop());
 beforeEach(async () => {
-  registry = await chain.deploy();
+  const deployed = await chain.deploy();
+  registry = { chain: deployed.chain, address: deployed.address };
+  deployedAt = deployed.blockNumber;
 });
 
 const client = () => clientFor(registry, rpc1);
@@ -254,14 +267,21 @@ describe("endpoints (T11, T12)", () => {
     const a4 = await issue(alice, "A4");
     await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
 
-    const views = await compareEndpoints(registry, [rpc1, rpc2], a4);
+    const { views, sharedFinalized } = await compareEndpoints(registry, [rpc1, rpc2], a4, deployedAt);
 
     expect(views.map((v) => v.endpoint.id)).toEqual(["rpc1", "rpc2"]);
     for (const view of views) {
       if ("error" in view.latest) throw new Error(view.latest.error);
+      if ("error" in view.finalized) throw new Error(view.finalized.error);
       expect(view.latest.asset).toMatchObject({ owner: bob.address, status: "ACTIVE" });
-      expect(view.latest.blockNumber).toBeGreaterThan(0n);
+      expect(view.latest.blockNumber).toBeGreaterThan(deployedAt);
+      // A simulated chain finalizes every block at once.
+      expect(view.finalized.blockNumber).toBe(view.latest.blockNumber);
+      expect(view.finalized.blockHash).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(view.finalized.asset).toMatchObject({ owner: bob.address, status: "ACTIVE" });
     }
+    expect(sharedFinalized).toMatchObject({ status: "agree" });
+    expect(sharedFinalized?.readings).toHaveLength(2);
   });
 
   test("T12: with the first endpoint down, operations go through the second", async () => {
@@ -282,10 +302,13 @@ describe("endpoints (T11, T12)", () => {
   test("an unreachable endpoint shows as an error next to the working one", async () => {
     const a4 = await issue(alice);
 
-    const views = await compareEndpoints(registry, [chain.deadEndpoint(), rpc2], a4);
+    const { views, sharedFinalized } = await compareEndpoints(registry, [chain.deadEndpoint(), rpc2], a4);
 
     expect("error" in views[0]!.latest).toBe(true);
+    expect("error" in views[0]!.finalized).toBe(true);
     expect("error" in views[1]!.latest).toBe(false);
+    // Only one endpoint reported a final block: there is nothing to compare.
+    expect(sharedFinalized).toBeNull();
   });
 
   test("with every endpoint down the result is FAILED, not REJECTED", async () => {
@@ -381,22 +404,392 @@ describe("conflicting operations (T13)", () => {
 
     await chain.admin.setAutomine(false);
     try {
-      const pending = Promise.all([
-        sendPrepared(registry, [rpc1], toBob),
-        (async () => {
-          await Bun.sleep(300);
-          return sendPrepared(registry, [rpc2], competing);
-        })(),
-      ]);
-      await Bun.sleep(900);
-      await chain.admin.mine({ blocks: 1 });
-      const [first, second] = await pending;
+      // Each send reports when an endpoint has accepted it, so the test
+      // waits for exactly that instead of guessing with sleeps.
+      const broadcast = () => {
+        let accepted!: () => void;
+        const promise = new Promise<void>((resolve) => {
+          accepted = resolve;
+        });
+        return { promise, onBroadcast: () => accepted() };
+      };
+      const bobSent = broadcast();
+      const first = sendPrepared(registry, [rpc1], toBob, { onBroadcast: bobSent.onBroadcast });
+      await bobSent.promise;
+      const charlieSent = broadcast();
+      const second = sendPrepared(registry, [rpc2], competing, { onBroadcast: charlieSent.onBroadcast });
+      await charlieSent.promise;
+      // Not in a block yet: both are still followed as pending.
+      expect(await resolveTransaction(registry, [rpc1], competing.hash as Hex)).toBeNull();
 
-      expect(first).toMatchObject({ outcome: "REJECTED", stage: "not-included" });
-      expect(second).toMatchObject({ outcome: "SUCCESS" });
+      await chain.admin.mine({ blocks: 1 });
+
+      expect(await first).toMatchObject({ outcome: "REJECTED", stage: "not-included" });
+      expect(await second).toMatchObject({ outcome: "SUCCESS" });
+      // Looked up later, e.g. after a reload, the same is reported.
+      expect(
+        await resolveTransaction(registry, [rpc1], toBob.hash as Hex, { from: alice.address, nonce: toBob.nonce }),
+      ).toMatchObject({ outcome: "REJECTED", stage: "not-included" });
+      expect(await resolveTransaction(registry, [rpc1], competing.hash as Hex)).toMatchObject({ outcome: "SUCCESS" });
     } finally {
       await chain.admin.setAutomine(true);
     }
     expect(await state(a5)).toEqual([charlie.address, "ACTIVE"]);
   });
+});
+
+describe("reads by id and signature checks (T2, T7)", () => {
+  test("T2: the owner is read straight from the id", async () => {
+    const a1 = await issue(alice);
+
+    expect(await readOwner(client(), registry, a1)).toBe(alice.address);
+    expect(await readOwner(client(), registry, newAssetId())).toBeNull();
+  });
+
+  test("T7: the signer is recovered from the signed bytes alone", async () => {
+    const a2 = await issue(alice);
+    const operation: Operation = { kind: "transfer", assetId: a2, to: bob.address };
+
+    const byOwner = await signOperation(client(), registry, alice, operation);
+    const byOther = await signOperation(client(), registry, charlie, operation);
+    const unsigned = await unsignedOperation(client(), registry, alice.address, operation);
+
+    expect(await recoverSigner(byOwner.raw)).toBe(alice.address);
+    expect(await recoverSigner(byOther.raw)).toBe(charlie.address);
+    expect(await recoverSigner(unsigned.raw)).toBeNull();
+  });
+
+  test("a predicted revert gets a small fixed gas limit; issuing gets more", async () => {
+    const a2 = await issue(alice);
+    const move = await signOperation(client(), registry, charlie, { kind: "transfer", assetId: a2, to: bob.address });
+    const dupe = await signOperation(client(), registry, chain.issuer, {
+      kind: "issue",
+      assetId: a2,
+      to: bob.address,
+      label: "x",
+    });
+
+    expect(move.predictedRejection).toMatch(/^NotOwner: /);
+    expect(dupe.predictedRejection).toMatch(/^AssetAlreadyExists: /);
+    expect(parseTransaction(move.raw).gas).toBe(120_000n);
+    expect(parseTransaction(dupe.raw).gas).toBe(200_000n);
+  });
+});
+
+describe("keys", () => {
+  test("a key outside the curve's range, such as all zeros, is refused", () => {
+    expect(() => parsePrivateKey(`0x${"0".repeat(64)}`)).toThrow(/not a valid private key/);
+    expect(() => parsePrivateKey(`0x${"f".repeat(64)}`)).toThrow(/not a valid private key/);
+    expect(() => parsePrivateKey("0x1234")).toThrow(/64 hexadecimal/);
+    expect(parsePrivateKey(` ${"AB".repeat(32)} `)).toBe(`0x${"ab".repeat(32)}`);
+  });
+
+  test("damaged stored keys are dropped, good ones kept", () => {
+    const good = `0x${"11".repeat(32)}` as const;
+    expect(sanitizeKeyStore({ Alice: good, Bob: `0x${"0".repeat(64)}`, Charlie: 42, Mallory: good })).toEqual({
+      Alice: good,
+    });
+    expect(sanitizeKeyStore("nonsense")).toEqual({});
+  });
+});
+
+describe("payments", () => {
+  test("ETH is sent, followed to its block, and its hash reported as soon as it is sent", async () => {
+    const recipient = await chain.newUser();
+    const before = await client().getBalance({ address: recipient.address });
+    let broadcast: Hex | null = null;
+
+    const outcome = await sendEth(registry, [chain.deadEndpoint(), rpc2], alice, recipient.address, parseEther("0.01"), {
+      onBroadcast: ({ hash }) => {
+        broadcast = hash;
+      },
+    });
+
+    expect(outcome).toMatchObject({ outcome: "SUCCESS", endpoint: "rpc2" });
+    expect(outcome.outcome === "SUCCESS" && outcome.hash).toBe(broadcast as unknown as Hex);
+    expect(await client().getBalance({ address: recipient.address })).toBe(before + parseEther("0.01"));
+  });
+
+  test("a payment the account cannot afford fails without a hash", async () => {
+    const broke = await chain.newUser();
+    await chain.admin.setBalance({ address: broke.address, value: 0n });
+
+    const outcome = await sendEth(registry, [rpc1], broke, alice.address, parseEther("1"));
+
+    expect(outcome).toMatchObject({ outcome: "FAILED", hash: null });
+  });
+});
+
+describe("misbehaving endpoints (T12)", () => {
+  let proxy: ReturnType<typeof startProxy>;
+  beforeAll(() => {
+    proxy = startProxy(chain.url);
+  });
+  afterAll(() => proxy.stop());
+  beforeEach(() => proxy.handle(null));
+
+  test("a rate limit (-32005) counts as the endpoint failing, so the next one is used", async () => {
+    const a1 = await issue(alice);
+    proxy.handle((call) => rpcError(call, -32005, "daily request limit reached"));
+
+    const read = await withFailover(registry, [proxy.endpoint("limited"), rpc2], (c) => readAsset(c, registry, a1));
+    const outcome = await run(alice, { kind: "transfer", assetId: a1, to: bob.address }, [proxy.endpoint("limited"), rpc2]);
+
+    expect(read.endpoint.id).toBe("rpc2");
+    expect(proxy.requests("eth_call")).toBeGreaterThan(0);
+    expect(outcome).toMatchObject({ outcome: "SUCCESS", endpoint: "rpc2" });
+  });
+
+  test("node errors (-32603, -32002), HTTP 402 and non-JSON answers are endpoint failures", async () => {
+    const answers: Record<string, () => Response> = {
+      internal: () => rpcError({ jsonrpc: "2.0", id: 1, method: "" }, -32603, "internal error"),
+      unavailable: () => rpcError({ jsonrpc: "2.0", id: 1, method: "" }, -32002, "resource unavailable"),
+      unpaid: () => new Response("payment required", { status: 402 }),
+      html: () => new Response("<html>maintenance</html>", { status: 200, headers: { "content-type": "text/html" } }),
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+      proxy.handle((call) => (call.method === "eth_blockNumber" ? answer() : undefined));
+      const error = await clientFor(registry, proxy.endpoint(name))
+        .getBlockNumber({ cacheTime: 0 })
+        .then(() => null, (e: unknown) => e);
+      expect({ name, failure: isEndpointFailure(error) }).toEqual({ name, failure: true });
+    }
+  });
+
+  test("a refusal names the endpoint that refused, not the first one in the list", async () => {
+    const a2 = await issue(alice);
+    const tx = await unsignedOperation(client(), registry, alice.address, {
+      kind: "transfer",
+      assetId: a2,
+      to: bob.address,
+    });
+
+    const outcome = await sendPrepared(registry, [chain.deadEndpoint("rpc1"), rpc2], tx);
+
+    expect(outcome).toMatchObject({ outcome: "REJECTED", stage: "refused", endpoint: "rpc2" });
+  });
+
+  test("a chain answer from withFailover carries the endpoint that gave it", async () => {
+    const error = await withFailover(registry, [chain.deadEndpoint("rpc1"), rpc2], (c) =>
+      c.readContract({ address: registry.address, abi: assetRegistryAbi, functionName: "getAsset", args: [newAssetId()] }),
+    ).then(() => null, (e: unknown) => e);
+
+    expect(error).toBeInstanceOf(EndpointRejectionError);
+    expect((error as EndpointRejectionError).endpoint.id).toBe("rpc2");
+  });
+
+  test("a short outage while waiting for the block does not end the wait", async () => {
+    const a1 = await issue(alice);
+    let sent = false;
+    let blips = 0;
+    proxy.handle((call) => {
+      if (call.method === "eth_sendRawTransaction") sent = true;
+      else if (sent && call.method === "eth_getTransactionReceipt" && blips < 3) {
+        blips++;
+        return new Response("bad gateway", { status: 502 });
+      }
+      return undefined;
+    });
+
+    const outcome = await run(alice, { kind: "transfer", assetId: a1, to: bob.address }, [proxy.endpoint("flaky")]);
+
+    expect(blips).toBe(3);
+    expect(outcome).toMatchObject({ outcome: "SUCCESS", endpoint: "flaky" });
+  });
+
+  test("T14: endpoints at different final heights are compared at the lower one", async () => {
+    const a4 = await issue(alice, "A4");
+    const issuedIn = await client().getBlockNumber({ cacheTime: 0 });
+    await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
+    // This endpoint's final block lags behind: it is still the one that issued A4.
+    const lagged = `0x${issuedIn.toString(16)}`;
+    proxy.handle((call, forward) =>
+      call.method === "eth_getBlockByNumber" && call.params?.[0] === "finalized"
+        ? forward({ ...call, params: [lagged, ...(call.params?.slice(1) ?? [])] }).then((a) => rpcResult(call, a.result))
+        : undefined,
+    );
+
+    const { views, sharedFinalized } = await compareEndpoints(registry, [rpc1, proxy.endpoint("lagging")], a4, deployedAt);
+
+    const [own, lagging] = views.map((v) => v.finalized);
+    if (!own || "error" in own || !lagging || "error" in lagging) throw new Error("final block not read");
+    expect(own.asset?.owner).toBe(bob.address);
+    expect(lagging.blockNumber).toBe(issuedIn);
+    expect(lagging.asset?.owner).toBe(alice.address);
+    // At the shared height both report the same block and the same owner.
+    expect(sharedFinalized?.blockNumber).toBe(issuedIn);
+    expect(sharedFinalized?.status).toBe("agree");
+    for (const r of sharedFinalized?.readings ?? []) {
+      if ("error" in r.reading) throw new Error(r.reading.error);
+      expect(r.reading.asset?.owner).toBe(alice.address);
+      expect(r.reading.blockHash).toBe(lagging.blockHash);
+    }
+  });
+
+  test("T14: a different block hash at the shared height is a disagreement", async () => {
+    const a4 = await issue(alice);
+    const forged = `0x${"ab".repeat(32)}`;
+    proxy.handle((call, forward) =>
+      call.method === "eth_getBlockByNumber"
+        ? forward(call).then((a) => rpcResult(call, { ...(a.result as object), hash: forged }))
+        : undefined,
+    );
+
+    const { sharedFinalized } = await compareEndpoints(registry, [rpc1, proxy.endpoint("forked")], a4, deployedAt);
+
+    expect(sharedFinalized?.status).toBe("disagree");
+  });
+
+  test("before the contract was deployed, the asset reads as absent, not as an error", async () => {
+    const a4 = await issue(alice);
+    proxy.handle((call, forward) =>
+      call.method === "eth_getBlockByNumber" && call.params?.[0] === "finalized"
+        ? forward({ ...call, params: ["0x1", ...(call.params?.slice(1) ?? [])] }).then((a) => rpcResult(call, a.result))
+        : undefined,
+    );
+
+    const { views } = await compareEndpoints(registry, [proxy.endpoint("early")], a4, deployedAt);
+
+    expect(views[0]?.finalized).toMatchObject({ blockNumber: 1n, asset: null });
+  });
+
+  test("compareEndpoints deduplicates identical URLs and reports incomplete on failed shared-height reads", async () => {
+    const a4 = await issue(alice);
+    const issuedAt = await client().getBlockNumber();
+    const dupes = await compareEndpoints(registry, [rpc1, { ...rpc1, id: "rpc1-copy", name: "RPC 1 copy" }], a4, deployedAt);
+    expect(dupes.views.length).toBe(2);
+    expect(dupes.sharedFinalized).toBeNull();
+
+    // Advance by 1 block so lagging (at issuedAt) and flaky (at issuedAt+1) have different final heights,
+    // and have flaky fail when re-read at the shared lower height.
+    await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
+    const issuedHex = `0x${issuedAt.toString(16)}`;
+    proxy.handle((call, forward) =>
+      call.method === "eth_getBlockByNumber" && call.params?.[0] === "finalized"
+        ? forward({ ...call, params: [issuedHex, ...(call.params?.slice(1) ?? [])] }).then((a) => rpcResult(call, a.result))
+        : undefined,
+    );
+    const flaky = startProxy(chain.url);
+    try {
+      flaky.handle((call) =>
+        call.method === "eth_getBlockByNumber" && call.params?.[0] === issuedHex
+          ? rpcError(call, -32000, "missing trie node")
+          : undefined,
+      );
+      const { sharedFinalized } = await compareEndpoints(
+        registry,
+        [proxy.endpoint("lagging"), flaky.endpoint("flaky-shared")],
+        a4,
+        deployedAt,
+      );
+      expect(sharedFinalized?.blockNumber).toBe(issuedAt);
+      expect(sharedFinalized?.status).toBe("incomplete");
+    } finally {
+      flaky.stop();
+    }
+  });
+
+  test("JSON-RPC -32603 nonce refusal does not fail over to the second endpoint", async () => {
+    const a4 = await issue(alice);
+    const tx = await signOperation(client(), registry, alice, { kind: "transfer", assetId: a4, to: bob.address });
+    proxy.handle((call) =>
+      call.method === "eth_sendRawTransaction" ? rpcError(call, -32603, "nonce too low") : undefined,
+    );
+    const second = startProxy(chain.url);
+    try {
+      const outcome = await sendPrepared(registry, [proxy.endpoint("primary"), second.endpoint("backup")], tx);
+      expect(outcome).toMatchObject({ outcome: "REJECTED", stage: "refused", endpoint: "primary" });
+      expect(second.requests("eth_sendRawTransaction")).toBe(0);
+    } finally {
+      second.stop();
+    }
+  });
+
+  test("resolveTransaction finds a mined receipt on RPC 2 when RPC 1 is responsive but lagging", async () => {
+    const a4 = await issue(alice);
+    const tx = await signOperation(client(), registry, alice, { kind: "transfer", assetId: a4, to: bob.address });
+    const sent = await sendPrepared(registry, [rpc1], tx);
+    expect(sent.outcome).toBe("SUCCESS");
+
+    proxy.handle((call) => (call.method === "eth_getTransactionReceipt" ? rpcResult(call, null) : undefined));
+    const resolved = await resolveTransaction(registry, [proxy.endpoint("lagging"), rpc1], tx.hash as Hex, {
+      from: alice.address,
+      nonce: tx.nonce,
+    });
+    expect(resolved).toMatchObject({ outcome: "SUCCESS", hash: tx.hash });
+  });
+});
+
+describe("command-line inspector", () => {
+  const SCRIPT = join(import.meta.dir, "..", "..", "..", "packages", "contracts", "scripts", "inspect.ts");
+  let proxy: ReturnType<typeof startProxy>;
+  beforeAll(() => {
+    proxy = startProxy(chain.url);
+  });
+  afterAll(() => proxy.stop());
+
+  /** Run inspect.ts with only the given settings, away from the repository's .env. */
+  const inspect = async (args: string[], env: Record<string, string>) => {
+    const cwd = mkdtempSync(join(tmpdir(), "inspect-"));
+    const child = Bun.spawn(["bun", SCRIPT, ...args, "--address", registry.address], {
+      cwd,
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { stdout, stderr, code, cwd };
+  };
+
+  test("works through the second endpoint when RPC_URL is down, and names known addresses", async () => {
+    const a1 = await issue(alice, "INS");
+    await run(alice, { kind: "transfer", assetId: a1, to: bob.address });
+
+    const result = await inspect([assetIdToUuid(a1)], {
+      RPC_URL: DEAD_URL,
+      RPC_URL_2: chain.url,
+      ALICE: alice.address,
+      BOB: bob.address,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`Owner:     Bob (${bob.address}), status ACTIVE`);
+    expect(result.stdout).toMatch(/#2 TRANSFER .* from Alice \(0x[0-9a-fA-F]{40}\) to Bob/);
+    expect(result.stdout).toContain(assetIdToUuid(a1));
+    expect(result.stdout).toMatch(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+  }, 30_000);
+
+  test("skips an endpoint on another chain and compares the rest, latest and final", async () => {
+    const a1 = await issue(alice);
+    proxy.handle((call) => (call.method === "eth_chainId" ? rpcResult(call, "0x1") : undefined));
+    const names = join(mkdtempSync(join(tmpdir(), "names-")), "names.json");
+    writeFileSync(names, JSON.stringify({ Alice: alice.address }));
+
+    const result = await inspect([assetIdToUuid(a1), "--names", names], {
+      RPC_URLS: `${proxy.url},${chain.url},${chain.url.replace("127.0.0.1", "localhost")}`,
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("serves chain 1, not 31337; it is skipped");
+    expect(result.stdout).toMatch(/Latest: +all 2 endpoints report the same owner and status/);
+    expect(result.stdout).toMatch(/Finalized: all 2 endpoints agree at block \d+/);
+    expect(result.stdout).toContain(`Alice (${alice.address})`);
+  }, 30_000);
+
+  test("refuses a label that more than one license has", async () => {
+    const first = await issue(alice, "TWIN");
+    const second = await issue(bob, "TWIN");
+
+    const result = await inspect(["TWIN"], { RPC_URL: chain.url });
+
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('2 licenses have the label "TWIN"');
+    expect(result.stderr).toContain(assetIdToUuid(first));
+    expect(result.stderr).toContain(assetIdToUuid(second));
+  }, 30_000);
 });

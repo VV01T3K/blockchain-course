@@ -1,12 +1,14 @@
 import { fileURLToPath } from "node:url";
 import hardhatViem from "@nomicfoundation/hardhat-viem";
 import type { HardhatUserConfig } from "hardhat/config";
+// The compiler is the `solc` package pinned in package.json; its version is
+// the one Hardhat must be told about.
+import { version as solcVersion } from "solc/package.json" with { type: "json" };
 
 const config: HardhatUserConfig = {
   plugins: [hardhatViem],
   solidity: {
-    // Must match the exact `solc` version pinned in package.json.
-    version: "0.8.38",
+    version: solcVersion,
     // Use the compiler from node_modules. Hardhat's own compiler download
     // does not work when Hardhat runs on bun.
     path: fileURLToPath(import.meta.resolve("solc/soljson.js")),

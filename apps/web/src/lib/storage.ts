@@ -3,7 +3,7 @@
  * settings, the operation log and prepared transactions. Nothing here is a
  * source of truth about assets; that is always read from the chain.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 /** JSON that keeps bigint values intact. */
 export function serialize(value: unknown): string {
@@ -16,35 +16,32 @@ export function deserialize<T>(text: string): T {
   );
 }
 
-function load<T>(key: string, fallback: T): T {
+function readStored<T>(key: string, fallback: T, sanitize?: (stored: unknown) => T): T {
   try {
     const text = localStorage.getItem(key);
-    return text === null ? fallback : deserialize<T>(text);
+    if (text === null) return fallback;
+    const parsed = deserialize<unknown>(text);
+    return sanitize ? sanitize(parsed) : (parsed as T);
   } catch {
     return fallback;
   }
 }
 
-/** Like useState, but the value survives a page reload. */
-export function usePersistentState<T>(key: string, fallback: T) {
-  const [value, setValue] = useState<T>(() => load(key, fallback));
-
-  // Switching to a different key (for example another contract) reloads.
-  const [loadedKey, setLoadedKey] = useState(key);
-  if (loadedKey !== key) {
-    setLoadedKey(key);
-    setValue(load(key, fallback));
-  }
+/**
+ * Like useState, but persisted in localStorage under `key`. The key is read
+ * once, on mount: a component that needs another key is remounted instead
+ * (Workspace is keyed by chain and contract for that reason).
+ */
+export function usePersistentState<T>(key: string, fallback: T, sanitize?: (stored: unknown) => T) {
+  const [value, setValue] = useState<T>(() => readStored(key, fallback, sanitize));
 
   useEffect(() => {
-    if (loadedKey !== key) return;
     try {
       localStorage.setItem(key, serialize(value));
     } catch {
-      // Storage full or unavailable: the app still works for this session.
+      // Storage full or unavailable: the value still holds for this session.
     }
-  }, [key, loadedKey, value]);
+  }, [key, value]);
 
-  const update = useCallback((next: T | ((previous: T) => T)) => setValue(next), []);
-  return [value, update] as const;
+  return [value, setValue] as const;
 }
