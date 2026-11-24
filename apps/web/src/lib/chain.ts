@@ -790,7 +790,10 @@ export async function sendPrepared(
           operation: tx.operation,
         });
       }
-      const reason = describeRejection(error);
+      // Nodes word this differently; the cause is the missing signature.
+      const reason = tx.signer
+        ? describeRejection(error)
+        : `the transaction has no signature (${describeRejection(error)})`;
       return {
         outcome: "REJECTED",
         stage: "refused",
