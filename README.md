@@ -7,6 +7,23 @@ blockchain testnet (Ethereum Sepolia).
 The requirements are in [docs/wymagania-projektowe.md](docs/wymagania-projektowe.md)
 (original: [PDF](docs/Wymagania%20projektowe%20Blockchain.pdf)).
 
+## Domain
+
+The digital asset is a **software license** (*licencja oprogramowania*). The
+requirements' terms map onto it like this:
+
+| Requirement | License |
+| --- | --- |
+| asset (`uuid`, `owner`) | one license, identified by its UUID and held by one user |
+| `issue()` | the vendor (the Issuer) sells a license to a user |
+| `transfer()` | the user passes the license on to someone else |
+| `redeem()` | the user activates the license on a device; it can no longer be passed on |
+| `ACTIVE` / `REDEEMED` | not yet activated / activated |
+
+The contract and the code keep the requirements' generic names (`AssetRegistry`,
+`issue`, `transfer`, `redeem`), so the tests below read the same as the
+requirements; the license wording is in the app and this README.
+
 ## Status
 
 - [x] Smart contract `AssetRegistry` with tests
@@ -115,6 +132,31 @@ signed bytes.
 | R12 one endpoint down | the app switches to the next endpoint | other endpoints serve the same chain |
 | R13 conflicting operations | - | one nonce can be used once; consensus picks one |
 | R14 convergence | - | consensus and finality |
+
+## Demonstration guide
+
+Before starting: `bun run deploy`, reload the app, and under **Accounts** press
+**Fund Alice, Bob & Charlie** so the three users have ETH for fees. The **Results** panel shows SUCCESS, REJECTED or FAILED for
+every operation. A real operation takes about 15 seconds to be included.
+
+| Test | In the app |
+| --- | --- |
+| T1 | **Licenses**: label `A1`, owner Alice, **Issue as Issuer**. The row shows the UUID, owner and status. |
+| T2 | Paste the UUID into **Look up by UUID** (reads `ownerOf` directly), or open **Details** to read it from every endpoint. |
+| T3 | **Sign transfer & redeem as** Alice: choose "to Bob", **Transfer**. |
+| T4 | Sign as Charlie: choose "to Charlie", **Transfer**. Result: REJECTED, `NotOwner`. |
+| T5 | Sign as Bob: **Redeem**. |
+| T6 | Sign as Bob: **Redeem** again, then **Transfer** to Charlie. Both REJECTED, `AssetNotActive`. |
+| T7 | Issue `A2` for Alice. **Accounts** shows where Alice's key lives (masked; **Reveal** shows it). Under **Prepared transactions**, prepare "Transfer A2 to Bob" with signer *Nobody* (**Build unsigned**), *Charlie* and *Alice* (**Sign only**); each shows the signer recovered from its bytes. Press **Send** on each. |
+| T8 | On the third item from T7, press **Resend**. |
+| T9 | Issue `A3`, pass it Alice > Bob > Charlie, Charlie redeems. **Details** shows the history. |
+| T10 | Close the browser tab. Run `bun run inspect A3`, or open the contract on Etherscan. |
+| T13 | Issue `A5` for Alice. Under **Prepared transactions**, sign "A5 to Bob" and "A5 to Charlie" as Alice before sending either; both are marked with the same nonce and default to different endpoints. Tick both, **Send 2 selected together**. |
+
+The verification of a signature (T7) is done by the network itself: a
+transaction whose signature is missing or invalid is not accepted, and the
+contract's `transfer` then checks `owner == msg.sender`
+(`_requireActiveOwnedBySender` in `AssetRegistry.sol`).
 
 ## Notes on tooling
 
