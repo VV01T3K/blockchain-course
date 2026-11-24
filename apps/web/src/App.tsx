@@ -47,7 +47,22 @@ export type EndpointStatus = { blockNumber: bigint } | EndpointError;
 
 const onOtherChain = (status: EndpointStatus | undefined) => Boolean(status && "error" in status && status.wrongChain);
 
+type Theme = "light" | "dark";
+const sanitizeTheme = (value: unknown): Theme => (value === "light" ? "light" : "dark");
 const sanitizeRole = (value: unknown): Role => (ROLES.includes(value as Role) ? (value as Role) : "Alice");
+
+function ThemeToggle() {
+  const [theme, setTheme] = usePersistentState<Theme>("asset-registry:theme", "dark", sanitizeTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  const dark = theme === "dark";
+  return (
+    <button type="button" className="theme" aria-pressed={dark} onClick={() => setTheme(dark ? "light" : "dark")}>
+      Dark theme
+    </button>
+  );
+}
 
 export function App() {
   const defaults = useMemo(() => defaultEndpoints(), []);
@@ -84,6 +99,7 @@ export function App() {
       <main className="page narrow">
         <header className="bar">
           <h1>Software License Registry</h1>
+          <ThemeToggle />
         </header>
         <p className="notice error" role="alert">
           {connection.error}
@@ -443,6 +459,7 @@ function Workspace(props: {
             })}
           </div>
         </fieldset>
+        <ThemeToggle />
       </header>
 
       <main className="page">
