@@ -48,7 +48,7 @@ export function PreparedPanel({ registry, endpoints, assets, keys, items, setIte
 
   const prepare = async () => {
     setError(null);
-    if (!asset) return setError("Issue an asset first.");
+    if (!asset) return setError("Issue a license first.");
     const to = addressOf(keys, recipient);
     if (kind === "transfer" && !to) return setError(`${recipient} has no key yet.`);
     const operation: Operation =
@@ -92,7 +92,7 @@ export function PreparedPanel({ registry, endpoints, assets, keys, items, setIte
           </select>
         </label>
         <label>
-          Asset
+          License
           <select value={asset?.id ?? ""} onChange={(e) => setAssetId(e.target.value as Hex)}>
             {assets.length === 0 ? <option value="">none</option> : null}
             {assets.map((a) => (

@@ -3,7 +3,7 @@
  * directly through each endpoint and prints what every one of them reports.
  *
  *   bun run inspect <uuid or label>
- *   bun run inspect            (lists all assets)
+ *   bun run inspect            (lists all licenses)
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -44,7 +44,7 @@ const [ids, assets] = await first.client.readContract({ address, abi, functionNa
 const query = process.argv[2]?.trim();
 
 if (!query) {
-  console.log(`\n${ids.length} asset(s), read through ${first.name}:`);
+  console.log(`\n${ids.length} license(s), read through ${first.name}:`);
   ids.forEach((id, i) => {
     const asset = assets[i];
     if (asset) console.log(`  ${asset.label.padEnd(8)} ${toUuid(id)}  owner ${asset.owner}  ${STATUS[asset.status]}`);
@@ -56,10 +56,10 @@ const wanted = query.toLowerCase().replaceAll("-", "").replace(/^0x/, "");
 const index = ids.findIndex((id, i) => id.slice(2) === wanted || assets[i]?.label === query);
 const assetId = ids[index];
 if (!assetId) {
-  console.error(`\nNo asset with UUID or label "${query}".`);
+  console.error(`\nNo license with UUID or label "${query}".`);
   process.exit(1);
 }
-console.log(`Asset:    ${assets[index]?.label} (${toUuid(assetId)})`);
+console.log(`License:  ${assets[index]?.label} (${toUuid(assetId)})`);
 
 const answers: string[] = [];
 for (const { name, client } of clients) {
@@ -75,7 +75,7 @@ for (const { name, client } of clients) {
       const then = await client.readContract({ address, abi, functionName: "getAsset", args: [assetId], blockNumber: final.number });
       console.log(`  final block  ${final.number} (${final.hash}): owner ${then.owner}, status ${STATUS[then.status]}`);
     } catch {
-      console.log(`  final block  ${final.number} (${final.hash}): the asset is newer than this block`);
+      console.log(`  final block  ${final.number} (${final.hash}): the license is newer than this block`);
     }
   } catch (error) {
     console.log(`  could not be read: ${error instanceof Error ? error.message.split("\n")[0] : error}`);

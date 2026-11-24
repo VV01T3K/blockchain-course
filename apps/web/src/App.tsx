@@ -80,7 +80,7 @@ export function App() {
   if (!connection.ok) {
     return (
       <main className="page">
-        <h1>Asset Registry</h1>
+        <h1>Software License Registry</h1>
         <p className="notice error">{connection.error}</p>
         <EndpointsPanel endpoints={endpoints} setEndpoints={setEndpoints} status={{}} defaults={defaults} />
       </main>
@@ -129,7 +129,7 @@ function Workspace(props: {
   useEffect(() => {
     const interrupted: Outcome = {
       outcome: "FAILED",
-      reason: "the page was reloaded before the result arrived; check the asset's state",
+      reason: "the page was reloaded before the result arrived; check the license's state",
       hash: null,
     };
     setLog((entries) => entries.map((e) => (e.outcome ? e : { ...e, outcome: interrupted })));
@@ -285,7 +285,7 @@ function Workspace(props: {
     <main className="page">
       <header className="top">
         <div>
-          <h1>Asset Registry</h1>
+          <h1>Software License Registry</h1>
           <p className="hint">
             {registry.chain.name} (chain {registry.chain.id}) · contract{" "}
             <ExternalLink href={contractLink}>

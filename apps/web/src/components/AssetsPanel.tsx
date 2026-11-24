@@ -17,11 +17,13 @@ type Props = {
 export function AssetsPanel({ assets, keys, actor, selected, onSelect, onRun }: Props) {
   return (
     <Section
-      title="Assets"
+      title="Licenses"
       hint={
         <>
-          Read from the contract. Transfer and Redeem are signed by <strong>{actor}</strong>, whoever
-          the owner is; the chain decides whether to accept them.
+          Software licenses issued by the vendor (the Issuer). Transfer passes a license to someone else;
+          Redeem activates it on a device, after which it can no longer be passed on. Read from the
+          contract; Transfer and Redeem are signed by <strong>{actor}</strong>, whoever the owner is, and
+          the chain decides whether to accept them.
         </>
       }
     >
@@ -29,13 +31,13 @@ export function AssetsPanel({ assets, keys, actor, selected, onSelect, onRun }: 
       {assets === null ? (
         <p className="hint">Loading…</p>
       ) : assets.length === 0 ? (
-        <p className="hint">No assets yet. The registry is empty.</p>
+        <p className="hint">No licenses yet. The registry is empty.</p>
       ) : (
         <div className="scroll">
           <table>
             <thead>
               <tr>
-                <th>Asset</th>
+                <th>License</th>
                 <th>Identifier (UUID)</th>
                 <th>Owner</th>
                 <th>Status</th>
@@ -65,7 +67,7 @@ export function AssetsPanel({ assets, keys, actor, selected, onSelect, onRun }: 
 function IssueForm({ assets, keys, onRun }: Pick<Props, "keys" | "onRun"> & { assets: Asset[] }) {
   const [label, setLabel] = useState("");
   const [recipient, setRecipient] = useState<Role>("Alice");
-  const suggested = `A${assets.length + 1}`;
+  const suggested = `L${assets.length + 1}`;
   const to = addressOf(keys, recipient);
 
   return (
@@ -80,13 +82,13 @@ function IssueForm({ assets, keys, onRun }: Pick<Props, "keys" | "onRun"> & { as
       }}
     >
       <label>
-        New asset
+        New license
         <input
           value={label}
           onChange={(e) => setLabel(e.target.value)}
           placeholder={suggested}
           maxLength={64}
-          aria-label="Asset label"
+          aria-label="License label"
         />
       </label>
       <label>
@@ -103,7 +105,7 @@ function IssueForm({ assets, keys, onRun }: Pick<Props, "keys" | "onRun"> & { as
         Issue
       </button>
       <span className="hint">
-        {to ? "Signed by the Issuer. A new UUID is generated." : `${recipient} has no key yet; create one under Accounts.`}
+        {to ? "Signed by the Issuer (the vendor). A new UUID is generated." : `${recipient} has no key yet; create one under Accounts.`}
       </span>
     </form>
   );
@@ -157,7 +159,7 @@ function AssetRow(props: {
           >
             Transfer
           </button>
-          <button type="button" onClick={() => props.onRun(actor, { kind: "redeem", assetId: asset.id })}>
+          <button type="button" title="Activate the license; it can no longer be transferred" onClick={() => props.onRun(actor, { kind: "redeem", assetId: asset.id })}>
             Redeem
           </button>
           <button

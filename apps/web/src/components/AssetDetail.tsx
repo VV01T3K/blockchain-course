@@ -162,7 +162,7 @@ export function AssetDetail({ registry, endpoints, asset, keys, revision, onClos
               <tr>
                 <th>Operation id</th>
                 <th>Type</th>
-                <th>Asset</th>
+                <th>License</th>
                 <th>From</th>
                 <th>To</th>
                 <th>Time</th>

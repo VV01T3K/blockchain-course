@@ -1,11 +1,28 @@
-# Digital asset management system
+# Software license registry
 
 Course project for *Kryptowaluty i technologie blockchain*. A system for
-issuing, transferring and redeeming unique digital assets, built on a public
+issuing, transferring and redeeming software licenses, built on a public
 blockchain testnet (Ethereum Sepolia).
 
 The requirements are in [docs/wymagania-projektowe.md](docs/wymagania-projektowe.md)
 (original: [PDF](docs/Wymagania%20projektowe%20Blockchain.pdf)).
+
+## Domain
+
+The digital asset is a **software license** (*licencja oprogramowania*). The
+requirements' terms map onto it like this:
+
+| Requirement | License |
+| --- | --- |
+| asset (`uuid`, `owner`) | one license, identified by its UUID and held by one user |
+| `issue()` | the vendor (the Issuer) sells a license to a user |
+| `transfer()` | the user passes the license on to someone else |
+| `redeem()` | the user activates the license on a device; it can no longer be passed on |
+| `ACTIVE` / `REDEEMED` | not yet activated / activated |
+
+The contract and the code keep the requirements' generic names (`AssetRegistry`,
+`issue`, `transfer`, `redeem`), so the tests below read the same as the
+requirements; the license wording is in the app and this README.
 
 ## Status
 
@@ -124,20 +141,20 @@ every operation. A real operation takes about 15 seconds to be included.
 
 | Test | In the app |
 | --- | --- |
-| T1 | **Assets**: label `A1`, for Alice, **Issue**. The row shows the UUID, owner and status. |
+| T1 | **Licenses**: label `L1`, for Alice, **Issue**. The row shows the UUID, owner and status. |
 | T2 | The **Owner** column of the row; **Details** reads it again from every endpoint. |
 | T3 | Acting as Alice: choose "to Bob", **Transfer**. |
 | T4 | Acting as Charlie: choose "to Charlie", **Transfer**. Result: REJECTED, `NotOwner`. |
 | T5 | Acting as Bob: **Redeem**. |
 | T6 | Acting as Bob: **Redeem** again, then **Transfer** to Charlie. Both REJECTED, `AssetNotActive`. |
-| T7 | Issue `A2` for Alice. **Accounts** > **Show key** shows where Alice's key lives. Under **Signed operations**, sign "Transfer A2 to Bob" as *Nobody*, as *Charlie*, then as *Alice*, pressing **Send** on each. |
+| T7 | Issue `L2` for Alice. **Accounts** > **Show key** shows where Alice's key lives. Under **Signed operations**, sign "Transfer L2 to Bob" as *Nobody*, as *Charlie*, then as *Alice*, pressing **Send** on each. |
 | T8 | On the third item from T7, press **Send the same bytes again**. |
-| T9 | Issue `A3`, pass it Alice > Bob > Charlie, Charlie redeems. **Details** shows the history. |
-| T10 | Close the browser tab. Run `bun run inspect A3`, or open the contract on Etherscan. |
-| T11 | Issue `A4`, transfer to Bob. **Details** shows the state as read from each endpoint. `bun run inspect A4` shows the same from the terminal. |
-| T12 | **Endpoints**: switch off RPC 1. Acting as Bob, transfer `A4` to Charlie; the result says "sent via RPC 2". Confirm with `bun run inspect A4` or Etherscan. |
-| T13 | Issue `A5` for Alice. Under **Signed operations**, sign "A5 to Bob" and "A5 to Charlie" as Alice before sending either (both show the same account nonce). Set one to RPC 2, tick both, **Send the 2 selected at the same time**. |
-| T14 | After T13, wait about 15 minutes for finality. **Details** of `A5` and `bun run inspect A5` show the owner at the final block and that block's identifier, from each endpoint. |
+| T9 | Issue `L3`, pass it Alice > Bob > Charlie, Charlie redeems. **Details** shows the history. |
+| T10 | Close the browser tab. Run `bun run inspect L3`, or open the contract on Etherscan. |
+| T11 | Issue `L4`, transfer to Bob. **Details** shows the state as read from each endpoint. `bun run inspect L4` shows the same from the terminal. |
+| T12 | **Endpoints**: switch off RPC 1. Acting as Bob, transfer `L4` to Charlie; the result says "sent via RPC 2". Confirm with `bun run inspect L4` or Etherscan. |
+| T13 | Issue `L5` for Alice. Under **Signed operations**, sign "L5 to Bob" and "L5 to Charlie" as Alice before sending either (both show the same account nonce). Set one to RPC 2, tick both, **Send the 2 selected at the same time**. |
+| T14 | After T13, wait about 15 minutes for finality. **Details** of `L5` and `bun run inspect L5` show the owner at the final block and that block's identifier, from each endpoint. |
 
 The verification of a signature (T7) is done by the network itself: a
 transaction whose signature is missing or invalid is not accepted, and the

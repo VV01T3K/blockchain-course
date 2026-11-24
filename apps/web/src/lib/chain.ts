@@ -161,10 +161,10 @@ export async function withFailover<T>(
 
 const REJECTION_TEXT: Record<string, string> = {
   NotIssuer: "the signer is not the issuer",
-  AssetAlreadyExists: "an asset with this id already exists",
-  AssetNotFound: "the asset does not exist",
-  NotOwner: "the signer is not the current owner of the asset",
-  AssetNotActive: "the asset is already REDEEMED",
+  AssetAlreadyExists: "a license with this id already exists",
+  AssetNotFound: "the license does not exist",
+  NotOwner: "the signer is not the current owner of the license",
+  AssetNotActive: "the license is already REDEEMED (activated)",
   InvalidRecipient: "the recipient address is not valid",
 };
 
