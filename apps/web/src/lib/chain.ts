@@ -402,7 +402,44 @@ export async function compareEndpoints(
         return { endpoint, latest, finalized };
       }),
   );
-  return { views, sharedFinalized: null };
+
+  // Dedupe URLs so one server listed twice can't fake agreement.
+  const seenFinalUrls = new Set<string>();
+  const final = views.flatMap((v) => {
+    if ("error" in v.finalized) return [];
+    const key = normalizeUrl(v.endpoint.url);
+    if (seenFinalUrls.has(key)) return [];
+    seenFinalUrls.add(key);
+    return [{ endpoint: v.endpoint, final: v.finalized }];
+  });
+  if (final.length < 2) return { views, sharedFinalized: null };
+
+  const blockNumber = final.reduce((min, f) => (f.final.blockNumber < min ? f.final.blockNumber : min), final[0]!.final.blockNumber);
+  const readings = await Promise.all(
+    final.map(async ({ endpoint, final: own }): Promise<SharedFinalizedReading> => {
+      if (own.blockNumber === blockNumber) {
+        return { endpoint, reading: { blockHash: own.blockHash, asset: own.asset } };
+      }
+      const client = clientFor(registry, endpoint);
+      return {
+        endpoint,
+        reading: await attempt(async () => {
+          const block = await client.getBlock({ blockNumber });
+          return {
+            blockHash: block.hash,
+            asset: await readAssetAt(client, registry, assetId, blockNumber, deploymentBlockNumber),
+          };
+        }),
+      };
+    }),
+  );
+  const answers = readings.flatMap((r) => ("error" in r.reading ? [] : [r.reading]));
+  const first = answers[0];
+  const allMatch =
+    first !== undefined &&
+    answers.every((a) => a.blockHash === first.blockHash && sameAsset(a.asset, first.asset));
+  const status = answers.length < 2 ? "incomplete" : allMatch ? "agree" : "disagree";
+  return { views, sharedFinalized: { blockNumber, readings, status } };
 }
 
 function contractCall(operation: Operation) {

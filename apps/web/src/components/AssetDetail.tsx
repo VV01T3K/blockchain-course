@@ -174,6 +174,13 @@ function Comparison({
   const latestVerdict =
     latestAnswers.length < 2 ? "single" : new Set(latestAnswers).size === 1 ? "agree" : "disagree";
 
+  const sharedAnswers = sharedFinalized?.readings.flatMap((r) => ("error" in r.reading ? [] : [r.reading])) ?? [];
+  const finalizedAsset = sharedAnswers[0]?.asset ?? null;
+  const finalizedMatchesLatest =
+    finalizedAsset !== null &&
+    finalizedAsset.owner === latestAsset.owner &&
+    finalizedAsset.status === latestAsset.status;
+
   const state = (asset: Asset | null, missing: string) =>
     asset ? (
       <>
@@ -278,6 +285,51 @@ function Comparison({
           </tbody>
         </table>
       </div>
+      {sharedFinalized === null ? (
+        <p className="notice">Fewer than two independent endpoints report a finalized block, so there is nothing to compare.</p>
+      ) : sharedFinalized.status === "incomplete" ? (
+        <p className="notice">
+          Fewer than two endpoints answered at finalized block {String(sharedFinalized.blockNumber)}; refresh to confirm
+          finalized agreement.
+        </p>
+      ) : sharedFinalized.status === "agree" && finalizedMatchesLatest ? (
+        <p className="notice ok">
+          At finalized block {String(sharedFinalized.blockNumber)}, all {sharedAnswers.length} endpoints that answered
+          agree on block hash, owner and status (matches latest).
+        </p>
+      ) : sharedFinalized.status === "agree" ? (
+        <p className="notice">
+          At finalized block {String(sharedFinalized.blockNumber)}, all {sharedAnswers.length} endpoints that answered
+          agree, but the latest state has not finalized yet. Wait for the next finalized epoch and refresh.
+        </p>
+      ) : (
+        <div className="notice error" role="alert">
+          <p>
+            At finalized block {String(sharedFinalized.blockNumber)}, the endpoints do not agree:
+          </p>
+          <ul>
+            {sharedFinalized.readings.map(({ endpoint, reading }) => (
+              <li key={endpoint.id}>
+                {endpoint.name}:{" "}
+                {"error" in reading ? (
+                  reading.error
+                ) : (
+                  <>
+                    hash <code title={reading.blockHash}>{shortHash(reading.blockHash)}</code>,{" "}
+                    {reading.asset ? (
+                      <>
+                        {party(reading.asset.owner)} {reading.asset.status}
+                      </>
+                    ) : (
+                      "not issued yet"
+                    )}
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </>
   );
 }

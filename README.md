@@ -154,6 +154,7 @@ every operation. A real operation takes about 15 seconds to be included.
 | T11 | Issue `A4`, transfer to Bob. **Details** shows the state as read from each endpoint, latest and finalized. `bun run inspect A4` shows the same from the terminal. |
 | T12 | **Endpoints**: untick RPC 1. Sign as Bob, transfer `A4` to Charlie; the result says "sent via RPC 2". Confirm with `bun run inspect A4` or Etherscan. |
 | T13 | Issue `A5` for Alice. Under **Prepared transactions**, sign "A5 to Bob" and "A5 to Charlie" as Alice before sending either; both are marked with the same nonce and default to different endpoints. Tick both, **Send 2 selected together**. |
+| T14 | After T13, wait about 15 minutes for finality. **Details** of `A5` (Finalized) and `bun run inspect A5` compare the owner, status and block hash at a finalized block every endpoint has. |
 
 The verification of a signature (T7) is done by the network itself: a
 transaction whose signature is missing or invalid is not accepted, and the
