@@ -8,6 +8,7 @@
   "scripts": {
     "compile": "bun run --filter '@blockchain-course/contracts' compile",
     "test": "bun run --filter '*' test",
+    "acceptance": "bun run compile && cd packages/contracts && bun test -t 'T[0-9]+:' && cd ../../apps/web && bun test -t 'T[0-9]+:'",
     "typecheck": "bun run --filter '*' typecheck",
     "chain": "bun run --filter '@blockchain-course/contracts' chain",
     "account": "bun run packages/contracts/scripts/account.ts",
