@@ -84,7 +84,7 @@ describe("asset ids", () => {
 });
 
 describe("basic operations (T1-T6)", () => {
-  test("T1/T2: issue, then read id, owner and status", async () => {
+  test("T1/T2: an issued asset exists, belongs to Alice and is ACTIVE", async () => {
     const a1 = await issue(alice, "A1");
 
     expect(await readAsset(client(), registry, a1)).toEqual({
@@ -260,7 +260,7 @@ describe("history and listing (T9)", () => {
 });
 
 describe("endpoints (T11, T12)", () => {
-  test("T11: every endpoint reports the same state, latest and final", async () => {
+  test("T11: every endpoint reports the same owner and status, latest and finalized", async () => {
     const a4 = await issue(alice, "A4");
     await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
 
@@ -587,7 +587,7 @@ describe("misbehaving endpoints (T12)", () => {
     expect(outcome).toMatchObject({ outcome: "SUCCESS", endpoint: "flaky" });
   });
 
-  test("T14: endpoints at different final heights are compared at the lower one", async () => {
+  test("T14: endpoints report the same block hash and owner at one shared finalized block", async () => {
     const a4 = await issue(alice, "A4");
     const issuedIn = await client().getBlockNumber({ cacheTime: 0 });
     await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
@@ -664,6 +664,18 @@ describe("command-line inspector", () => {
     ]);
     return { stdout, stderr, code, cwd };
   };
+
+  test("T10: without the app, inspect confirms Charlie and REDEEMED", async () => {
+    const a3 = await issue(alice, "A3");
+    await run(alice, { kind: "transfer", assetId: a3, to: bob.address });
+    await run(bob, { kind: "transfer", assetId: a3, to: charlie.address });
+    await run(charlie, { kind: "redeem", assetId: a3 });
+
+    const result = await inspect([assetIdToUuid(a3)], { RPC_URL: chain.url, CHARLIE: charlie.address });
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`Owner:     Charlie (${charlie.address}), status REDEEMED`);
+  }, 30_000);
 
   test("works through the second endpoint when RPC_URL is down, and names known addresses", async () => {
     const a1 = await issue(alice, "INS");
