@@ -50,6 +50,7 @@ Run from the repository root.
 | --- | --- |
 | `bun run dev` | Start the web app |
 | `bun run test` | Run all tests on a local simulated chain |
+| `bun run acceptance` | Run only the T1-T14 tests, as a rehearsal |
 | `bun run typecheck` | Type-check the TypeScript code |
 | `bun run deploy` | Deploy a fresh, empty contract to the chain behind `RPC_URL` |
 | `bun run inspect [uuid or label] [--names file.json]` | Read an asset straight from the chain through every endpoint, without the web app |
@@ -135,26 +136,38 @@ signed bytes.
 
 ## Demonstration guide
 
-Before starting: `bun run deploy`, reload the app, and under **Accounts** press
-**Fund Alice, Bob & Charlie** so the three users have ETH for fees. The **Results** panel shows SUCCESS, REJECTED or FAILED for
-every operation. A real operation takes about 15 seconds to be included.
+### Before the grading starts
 
-| Test | In the app |
-| --- | --- |
-| T1 | **Licenses**: label `A1`, owner Alice, **Issue as Issuer**. The row shows the UUID, owner and status. |
-| T2 | Paste the UUID into **Look up by UUID** (reads `ownerOf` directly), or open **Details** to read it from every endpoint. |
-| T3 | **Sign transfer & redeem as** Alice: choose "to Bob", **Transfer**. |
-| T4 | Sign as Charlie: choose "to Charlie", **Transfer**. Result: REJECTED, `NotOwner`. |
-| T5 | Sign as Bob: **Redeem**. |
-| T6 | Sign as Bob: **Redeem** again, then **Transfer** to Charlie. Both REJECTED, `AssetNotActive`. |
-| T7 | Issue `A2` for Alice. **Accounts** shows where Alice's key lives (masked; **Reveal** shows it). Under **Prepared transactions**, prepare "Transfer A2 to Bob" with signer *Nobody* (**Build unsigned**), *Charlie* and *Alice* (**Sign only**); each shows the signer recovered from its bytes. Press **Send** on each. |
-| T8 | On the third item from T7, press **Resend**. |
-| T9 | Issue `A3`, pass it Alice > Bob > Charlie, Charlie redeems. **Details** shows the history. |
-| T10 | Close the browser tab. Run `bun run inspect A3`, or open the contract on Etherscan. |
-| T11 | Issue `A4`, transfer to Bob. **Details** shows the state as read from each endpoint, latest and finalized. `bun run inspect A4` shows the same from the terminal. |
-| T12 | **Endpoints**: untick RPC 1. Sign as Bob, transfer `A4` to Charlie; the result says "sent via RPC 2". Confirm with `bun run inspect A4` or Etherscan. |
-| T13 | Issue `A5` for Alice. Under **Prepared transactions**, sign "A5 to Bob" and "A5 to Charlie" as Alice before sending either; both are marked with the same nonce and default to different endpoints. Tick both, **Send 2 selected together**. |
-| T14 | After T13, wait about 15 minutes for finality. **Details** of `A5` (Finalized) and `bun run inspect A5` compare the owner, status and block hash at a finalized block every endpoint has. |
+Nothing can be fixed during the slot, so check all of this beforehand:
+
+- [ ] `bun run acceptance` passes (T1-T14 on a local chain).
+- [ ] `bun run deploy` was run, so the registry is empty, and the app was reloaded.
+- [ ] Two RPC endpoints from **different providers** are listed under **Endpoints**, both working.
+- [ ] **Accounts** has keys for the Issuer, Alice, Bob and Charlie.
+- [ ] Alice, Bob and Charlie have ETH (**Fund Alice, Bob & Charlie**).
+- [ ] Plan to run T13 early: T14 needs about 15 minutes of waiting for finality.
+
+The **Results** panel shows SUCCESS, REJECTED or FAILED for every operation. A
+real operation takes about 15 seconds to be included.
+
+### T1-T14
+
+| Test | In the app | Expected result (PASS) |
+| --- | --- | --- |
+| T1 | **Licenses**: label `A1`, owner Alice, **Issue as Issuer**. | SUCCESS. The row shows the UUID, Alice, ACTIVE. |
+| T2 | Paste the UUID into **Look up by UUID** (reads `ownerOf` directly), or open **Details**. | Alice is shown as the owner. |
+| T3 | **Sign transfer & redeem as** Alice: choose "to Bob", **Transfer**. | SUCCESS. A1: Bob, ACTIVE. |
+| T4 | Sign as Charlie: choose "to Charlie", **Transfer**. | REJECTED, `NotOwner`. A1 still Bob, ACTIVE. |
+| T5 | Sign as Bob: **Redeem**. | SUCCESS. A1: Bob, REDEEMED. |
+| T6 | Sign as Bob: **Redeem** again, then **Transfer** to Charlie. | Both REJECTED, `AssetNotActive`. A1 still Bob, REDEEMED. |
+| T7 | Issue `A2` for Alice. **Accounts** shows where Alice's key lives (masked; **Reveal** shows it). Under **Prepared transactions**, prepare "Transfer A2 to Bob" with signer *Nobody* (**Build unsigned**), *Charlie* and *Alice* (**Sign only**); each shows the signer recovered from its bytes. Press **Send** on each. | Unsigned: REJECTED, "the transaction has no signature". Charlie: REJECTED, `NotOwner`. Alice: SUCCESS. A2 stays with Alice until Alice's succeeds, then Bob. |
+| T8 | On the third item from T7, press **Resend**. | REJECTED, "this exact transaction was already included". A2 still Bob. |
+| T9 | Issue `A3`, pass it Alice > Bob > Charlie, Charlie redeems. Open **Details**. | History: ISSUE, TRANSFER, TRANSFER, REDEEM in order, each with op id, from and to. A3: Charlie, REDEEMED. |
+| T10 | Close the browser tab. Run `bun run inspect A3`, or open the contract on Etherscan. | `Owner: Charlie (0x…), status REDEEMED`. |
+| T11 | Issue `A4`, transfer to Bob. Open **Details** of A4; `bun run inspect A4` shows the same in the terminal. | Every endpoint: Bob, ACTIVE. "All N endpoints report the same owner and status." |
+| T12 | **Endpoints**: untick RPC 1. Sign as Bob, transfer `A4` to Charlie. Confirm with `bun run inspect A4` or Etherscan. | SUCCESS, "sent via RPC 2". A4: Charlie, ACTIVE. |
+| T13 | Issue `A5` for Alice. Under **Prepared transactions**, sign "A5 to Bob" and "A5 to Charlie" as Alice before sending either; both are marked with the same nonce and default to different endpoints. Tick both, **Send 2 selected together**. | One SUCCESS. The other REJECTED: "Not included: a conflicting transaction from the same account was included instead", or refused by its endpoint. Both endpoints then show the same owner. |
+| T14 | After T13, wait about 15 minutes. Open **Details** of `A5` (Finalized), and run `bun run inspect A5`. | The same block hash, owner (the T13 winner) and status on every endpoint at one finalized block: "All N endpoints report the same block hash, owner and status." |
 
 The verification of a signature (T7) is done by the network itself: a
 transaction whose signature is missing or invalid is not accepted, and the
