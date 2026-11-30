@@ -93,7 +93,7 @@ export function AssetDetail({ registry, deploymentBlock, endpoints, asset, keys,
           Could not compare endpoints: {comparison.message}
         </p>
       ) : (
-        <Comparison comparison={comparison.value} latestAsset={asset} party={party} />
+        <Comparison comparison={comparison.value} party={party} />
       )}
 
       <h3>History</h3>
@@ -152,35 +152,28 @@ function EndpointName({ endpoint }: { endpoint: Endpoint }) {
   );
 }
 
+function Agreement({ answers, what }: { answers: string[]; what: string }) {
+  if (answers.length < 2) return <p className="notice">Only one endpoint answered, so there is nothing to compare.</p>;
+  return new Set(answers).size === 1 ? (
+    <p className="notice ok">
+      All {answers.length} endpoints report the same {what}.
+    </p>
+  ) : (
+    <p className="notice error" role="alert">
+      The endpoints report different {what}. One may be behind; refresh in a few seconds.
+    </p>
+  );
+}
+
 function Comparison({
   comparison,
-  latestAsset,
   party,
 }: {
   comparison: EndpointComparison;
-  latestAsset: Asset;
   party: (address: `0x${string}` | null) => ReactNode;
 }) {
-  const { views, sharedFinalized } = comparison;
-
-  const seenLatestUrls = new Set<string>();
-  const latestAnswers = views.flatMap((v) => {
-    if ("error" in v.latest) return [];
-    const key = v.endpoint.url.trim().replace(/\/+$/, "");
-    if (seenLatestUrls.has(key)) return [];
-    seenLatestUrls.add(key);
-    return [v.latest.asset ? `${v.latest.asset.owner}|${v.latest.asset.status}` : "none"];
-  });
-  const latestVerdict =
-    latestAnswers.length < 2 ? "single" : new Set(latestAnswers).size === 1 ? "agree" : "disagree";
-
-  const sharedAnswers = sharedFinalized?.readings.flatMap((r) => ("error" in r.reading ? [] : [r.reading])) ?? [];
-  const finalizedAsset = sharedAnswers[0]?.asset ?? null;
-  const finalizedMatchesLatest =
-    finalizedAsset !== null &&
-    finalizedAsset.owner === latestAsset.owner &&
-    finalizedAsset.status === latestAsset.status;
-
+  const { latest, finalized } = comparison;
+  const key = (asset: Asset | null) => (asset ? `${asset.owner}|${asset.status}` : "none");
   const state = (asset: Asset | null, missing: string) =>
     asset ? (
       <>
@@ -211,124 +204,82 @@ function Comparison({
             </tr>
           </thead>
           <tbody>
-            {views.map((view) => (
-              <tr key={view.endpoint.id}>
+            {latest.map(({ endpoint, reading }) => (
+              <tr key={endpoint.id}>
                 <th scope="row">
-                  <EndpointName endpoint={view.endpoint} />
+                  <EndpointName endpoint={endpoint} />
                 </th>
-                {"error" in view.latest ? (
-                  <td colSpan={3} className="bad">
-                    {view.latest.error}
-                  </td>
-                ) : (
-                  <>
-                    <td className="num" data-label="Block">{String(view.latest.blockNumber)}</td>
-                    {state(view.latest.asset, "not found")}
-                  </>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {latestVerdict === "agree" ? (
-        <p className="notice ok">All {latestAnswers.length} endpoints report the same owner and status.</p>
-      ) : latestVerdict === "disagree" ? (
-        <p className="notice error" role="alert">
-          Endpoints report different owners or statuses. One may be a block behind; refresh in a few seconds.
-        </p>
-      ) : (
-        <p className="notice">Only one endpoint answered, so there is nothing to compare.</p>
-      )}
-
-      <h3>Finalized</h3>
-      <div className="scroll">
-        <table className="data stack">
-          <thead>
-            <tr>
-              <th scope="col">Endpoint</th>
-              <th scope="col" className="num">
-                Finalized block
-              </th>
-              <th scope="col">Block hash</th>
-              <th scope="col">Owner</th>
-              <th scope="col">Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {views.map((view) => (
-              <tr key={view.endpoint.id}>
-                <th scope="row">
-                  <EndpointName endpoint={view.endpoint} />
-                </th>
-                {"error" in view.finalized ? (
-                  <td colSpan={4} className="bad">
-                    {view.finalized.error}
-                  </td>
-                ) : (
-                  <>
-                    <td className="num" data-label="Finalized block">{String(view.finalized.blockNumber)}</td>
-                    <td data-label="Block hash">
-                      <span className="address">
-                        <code title={view.finalized.blockHash}>{shortHash(view.finalized.blockHash)}</code>
-                        <CopyButton
-                          text={view.finalized.blockHash}
-                          what={`hash of finalized block ${view.finalized.blockNumber} from ${view.endpoint.name}`}
-                        />
-                      </span>
-                    </td>
-                    {state(view.finalized.asset, "not issued yet at this block")}
-                  </>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {sharedFinalized === null ? (
-        <p className="notice">Fewer than two independent endpoints report a finalized block, so there is nothing to compare.</p>
-      ) : sharedFinalized.status === "incomplete" ? (
-        <p className="notice">
-          Fewer than two endpoints answered at finalized block {String(sharedFinalized.blockNumber)}; refresh to confirm
-          finalized agreement.
-        </p>
-      ) : sharedFinalized.status === "agree" && finalizedMatchesLatest ? (
-        <p className="notice ok">
-          At finalized block {String(sharedFinalized.blockNumber)}, all {sharedAnswers.length} endpoints that answered
-          agree on block hash, owner and status (matches latest).
-        </p>
-      ) : sharedFinalized.status === "agree" ? (
-        <p className="notice">
-          At finalized block {String(sharedFinalized.blockNumber)}, all {sharedAnswers.length} endpoints that answered
-          agree, but the latest state has not finalized yet. Wait for the next finalized epoch and refresh.
-        </p>
-      ) : (
-        <div className="notice error" role="alert">
-          <p>
-            At finalized block {String(sharedFinalized.blockNumber)}, the endpoints do not agree:
-          </p>
-          <ul>
-            {sharedFinalized.readings.map(({ endpoint, reading }) => (
-              <li key={endpoint.id}>
-                {endpoint.name}:{" "}
                 {"error" in reading ? (
-                  reading.error
+                  <td colSpan={3} className="bad">
+                    {reading.error}
+                  </td>
                 ) : (
                   <>
-                    hash <code title={reading.blockHash}>{shortHash(reading.blockHash)}</code>,{" "}
-                    {reading.asset ? (
-                      <>
-                        {party(reading.asset.owner)} {reading.asset.status}
-                      </>
-                    ) : (
-                      "not issued yet"
-                    )}
+                    <td className="num" data-label="Block">{String(reading.blockNumber)}</td>
+                    {state(reading.asset, "not found")}
                   </>
                 )}
-              </li>
+              </tr>
             ))}
-          </ul>
-        </div>
+          </tbody>
+        </table>
+      </div>
+      <Agreement
+        answers={latest.flatMap(({ reading }) => ("error" in reading ? [] : [key(reading.asset)]))}
+        what="owner and status"
+      />
+
+      <h3>Finalized{finalized ? ` (block ${finalized.blockNumber})` : ""}</h3>
+      {finalized === null ? (
+        <p className="notice">No endpoint reported a finalized block.</p>
+      ) : (
+        <>
+          <div className="scroll">
+            <table className="data stack">
+              <thead>
+                <tr>
+                  <th scope="col">Endpoint</th>
+                  <th scope="col">Block hash</th>
+                  <th scope="col">Owner</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {finalized.readings.map(({ endpoint, reading }) => (
+                  <tr key={endpoint.id}>
+                    <th scope="row">
+                      <EndpointName endpoint={endpoint} />
+                    </th>
+                    {"error" in reading ? (
+                      <td colSpan={3} className="bad">
+                        {reading.error}
+                      </td>
+                    ) : (
+                      <>
+                        <td data-label="Block hash">
+                          <span className="address">
+                            <code title={reading.blockHash}>{shortHash(reading.blockHash)}</code>
+                            <CopyButton
+                              text={reading.blockHash}
+                              what={`hash of block ${finalized.blockNumber} from ${endpoint.name}`}
+                            />
+                          </span>
+                        </td>
+                        {state(reading.asset, "not issued yet at this block")}
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Agreement
+            answers={finalized.readings.flatMap(({ reading }) =>
+              "error" in reading ? [] : [`${reading.blockHash}|${key(reading.asset)}`],
+            )}
+            what="block hash, owner and status"
+          />
+        </>
       )}
     </>
   );

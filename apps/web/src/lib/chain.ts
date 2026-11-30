@@ -88,23 +88,13 @@ export type Outcome =
 
 type Read<T> = T | { error: string };
 
-export type EndpointView = {
-  endpoint: Endpoint;
-  latest: Read<{ blockNumber: bigint; asset: Asset | null }>;
-  finalized: Read<{ blockNumber: bigint; blockHash: Hex; asset: Asset | null }>;
-};
-
-export type SharedFinalizedReading = {
-  endpoint: Endpoint;
-  reading: Read<{ blockHash: Hex; asset: Asset | null }>;
-};
+export type EndpointReading<T> = { endpoint: Endpoint; reading: Read<T> };
 
 export type EndpointComparison = {
-  views: EndpointView[];
-  sharedFinalized: {
+  latest: EndpointReading<{ blockNumber: bigint; asset: Asset | null }>[];
+  finalized: {
     blockNumber: bigint;
-    readings: SharedFinalizedReading[];
-    status: "agree" | "disagree" | "incomplete";
+    readings: EndpointReading<{ blockHash: Hex; asset: Asset | null }>[];
   } | null;
 };
 
@@ -369,76 +359,51 @@ async function attempt<T>(fn: () => Promise<T>): Promise<Read<T>> {
   }
 }
 
-const sameAsset = (a: Asset | null, b: Asset | null) =>
-  a === null || b === null ? a === b : a.owner === b.owner && a.status === b.status;
-
 export async function compareEndpoints(
   registry: Registry,
   endpoints: Endpoint[],
   assetId: Hex,
   deploymentBlockNumber?: bigint,
 ): Promise<EndpointComparison> {
-  const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, "");
-  const views = await Promise.all(
-    endpoints
-      .filter((e) => e.enabled)
-      .map(async (endpoint): Promise<EndpointView> => {
-        const client = clientFor(registry, endpoint);
-        const [latest, finalized] = await Promise.all([
-          attempt(async () => {
-            const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
-            return { blockNumber, asset: await readAsset(client, registry, assetId, { blockNumber }) };
-          }),
-          attempt(async () => {
-            const block = await client.getBlock({ blockTag: "finalized" });
-            return {
-              blockNumber: block.number,
-              blockHash: block.hash,
-              asset: await readAssetAt(client, registry, assetId, block.number, deploymentBlockNumber),
-            };
-          }),
-        ]);
-        return { endpoint, latest, finalized };
-      }),
-  );
-
-  // Dedupe URLs so one server listed twice can't fake agreement.
-  const seenFinalUrls = new Set<string>();
-  const final = views.flatMap((v) => {
-    if ("error" in v.finalized) return [];
-    const key = normalizeUrl(v.endpoint.url);
-    if (seenFinalUrls.has(key)) return [];
-    seenFinalUrls.add(key);
-    return [{ endpoint: v.endpoint, final: v.finalized }];
-  });
-  if (final.length < 2) return { views, sharedFinalized: null };
-
-  const blockNumber = final.reduce((min, f) => (f.final.blockNumber < min ? f.final.blockNumber : min), final[0]!.final.blockNumber);
-  const readings = await Promise.all(
-    final.map(async ({ endpoint, final: own }): Promise<SharedFinalizedReading> => {
-      if (own.blockNumber === blockNumber) {
-        return { endpoint, reading: { blockHash: own.blockHash, asset: own.asset } };
-      }
-      const client = clientFor(registry, endpoint);
-      return {
+  const enabled = endpoints.filter((e) => e.enabled);
+  const [latest, finalHeights] = await Promise.all([
+    Promise.all(
+      enabled.map(async (endpoint) => ({
         endpoint,
         reading: await attempt(async () => {
-          const block = await client.getBlock({ blockNumber });
-          return {
-            blockHash: block.hash,
-            asset: await readAssetAt(client, registry, assetId, blockNumber, deploymentBlockNumber),
-          };
+          const client = clientFor(registry, endpoint);
+          const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+          return { blockNumber, asset: await readAsset(client, registry, assetId, { blockNumber }) };
         }),
-      };
-    }),
+      })),
+    ),
+    Promise.all(
+      enabled.map((endpoint) =>
+        clientFor(registry, endpoint)
+          .getBlock({ blockTag: "finalized" })
+          .then((block) => block.number, () => null),
+      ),
+    ),
+  ]);
+
+  // Endpoints may be at different final heights; compare them at one all of them have.
+  const heights = finalHeights.filter((n): n is bigint => n !== null);
+  if (heights.length === 0) return { latest, finalized: null };
+  const blockNumber = heights.reduce((min, n) => (n < min ? n : min));
+  const readings = await Promise.all(
+    enabled.map(async (endpoint) => ({
+      endpoint,
+      reading: await attempt(async () => {
+        const client = clientFor(registry, endpoint);
+        const block = await client.getBlock({ blockNumber });
+        return {
+          blockHash: block.hash,
+          asset: await readAssetAt(client, registry, assetId, blockNumber, deploymentBlockNumber),
+        };
+      }),
+    })),
   );
-  const answers = readings.flatMap((r) => ("error" in r.reading ? [] : [r.reading]));
-  const first = answers[0];
-  const allMatch =
-    first !== undefined &&
-    answers.every((a) => a.blockHash === first.blockHash && sameAsset(a.asset, first.asset));
-  const status = answers.length < 2 ? "incomplete" : allMatch ? "agree" : "disagree";
-  return { views, sharedFinalized: { blockNumber, readings, status } };
+  return { latest, finalized: { blockNumber, readings } };
 }
 
 function contractCall(operation: Operation) {

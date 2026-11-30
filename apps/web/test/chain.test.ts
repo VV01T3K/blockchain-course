@@ -264,21 +264,24 @@ describe("endpoints (T11, T12)", () => {
     const a4 = await issue(alice, "A4");
     await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
 
-    const { views, sharedFinalized } = await compareEndpoints(registry, [rpc1, rpc2], a4, deployedAt);
+    const { latest, finalized } = await compareEndpoints(registry, [rpc1, rpc2], a4, deployedAt);
 
-    expect(views.map((v) => v.endpoint.id)).toEqual(["rpc1", "rpc2"]);
-    for (const view of views) {
-      if ("error" in view.latest) throw new Error(view.latest.error);
-      if ("error" in view.finalized) throw new Error(view.finalized.error);
-      expect(view.latest.asset).toMatchObject({ owner: bob.address, status: "ACTIVE" });
-      expect(view.latest.blockNumber).toBeGreaterThan(deployedAt);
-      // A simulated chain finalizes every block at once.
-      expect(view.finalized.blockNumber).toBe(view.latest.blockNumber);
-      expect(view.finalized.blockHash).toMatch(/^0x[0-9a-f]{64}$/);
-      expect(view.finalized.asset).toMatchObject({ owner: bob.address, status: "ACTIVE" });
+    expect(latest.map((r) => r.endpoint.id)).toEqual(["rpc1", "rpc2"]);
+    for (const { reading } of latest) {
+      if ("error" in reading) throw new Error(reading.error);
+      expect(reading.asset).toMatchObject({ owner: bob.address, status: "ACTIVE" });
+      expect(reading.blockNumber).toBeGreaterThan(deployedAt);
     }
-    expect(sharedFinalized).toMatchObject({ status: "agree" });
-    expect(sharedFinalized?.readings).toHaveLength(2);
+    // A simulated chain finalizes every block at once.
+    expect(finalized?.readings).toHaveLength(2);
+    const hashes = new Set<string>();
+    for (const { reading } of finalized?.readings ?? []) {
+      if ("error" in reading) throw new Error(reading.error);
+      expect(reading.blockHash).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(reading.asset).toMatchObject({ owner: bob.address, status: "ACTIVE" });
+      hashes.add(reading.blockHash);
+    }
+    expect(hashes.size).toBe(1);
   });
 
   test("T12: with the first endpoint down, operations go through the second", async () => {
@@ -299,12 +302,12 @@ describe("endpoints (T11, T12)", () => {
   test("an unreachable endpoint shows as an error next to the working one", async () => {
     const a4 = await issue(alice);
 
-    const { views, sharedFinalized } = await compareEndpoints(registry, [chain.deadEndpoint(), rpc2], a4);
+    const { latest, finalized } = await compareEndpoints(registry, [chain.deadEndpoint(), rpc2], a4);
 
-    expect("error" in views[0]!.latest).toBe(true);
-    expect("error" in views[0]!.finalized).toBe(true);
-    expect("error" in views[1]!.latest).toBe(false);
-    expect(sharedFinalized).toBeNull();
+    expect("error" in latest[0]!.reading).toBe(true);
+    expect("error" in latest[1]!.reading).toBe(false);
+    expect("error" in finalized!.readings[0]!.reading).toBe(true);
+    expect("error" in finalized!.readings[1]!.reading).toBe(false);
   });
 
   test("with every endpoint down the result is FAILED, not REJECTED", async () => {
@@ -595,34 +598,16 @@ describe("misbehaving endpoints (T12)", () => {
         : undefined,
     );
 
-    const { views, sharedFinalized } = await compareEndpoints(registry, [rpc1, proxy.endpoint("lagging")], a4, deployedAt);
+    const { finalized } = await compareEndpoints(registry, [rpc1, proxy.endpoint("lagging")], a4, deployedAt);
 
-    const [own, lagging] = views.map((v) => v.finalized);
-    if (!own || "error" in own || !lagging || "error" in lagging) throw new Error("final block not read");
-    expect(own.asset?.owner).toBe(bob.address);
-    expect(lagging.blockNumber).toBe(issuedIn);
-    expect(lagging.asset?.owner).toBe(alice.address);
-    expect(sharedFinalized?.blockNumber).toBe(issuedIn);
-    expect(sharedFinalized?.status).toBe("agree");
-    for (const r of sharedFinalized?.readings ?? []) {
-      if ("error" in r.reading) throw new Error(r.reading.error);
-      expect(r.reading.asset?.owner).toBe(alice.address);
-      expect(r.reading.blockHash).toBe(lagging.blockHash);
+    expect(finalized?.blockNumber).toBe(issuedIn);
+    const expectedHash = (await client().getBlock({ blockNumber: issuedIn })).hash;
+    expect(finalized?.readings).toHaveLength(2);
+    for (const { reading } of finalized?.readings ?? []) {
+      if ("error" in reading) throw new Error(reading.error);
+      expect(reading.asset?.owner).toBe(alice.address);
+      expect(reading.blockHash).toBe(expectedHash);
     }
-  });
-
-  test("T14: a different block hash at the shared height is a disagreement", async () => {
-    const a4 = await issue(alice);
-    const forged = `0x${"ab".repeat(32)}`;
-    proxy.handle((call, forward) =>
-      call.method === "eth_getBlockByNumber"
-        ? forward(call).then((a) => rpcResult(call, { ...(a.result as object), hash: forged }))
-        : undefined,
-    );
-
-    const { sharedFinalized } = await compareEndpoints(registry, [rpc1, proxy.endpoint("forked")], a4, deployedAt);
-
-    expect(sharedFinalized?.status).toBe("disagree");
   });
 
   test("before the contract was deployed, the asset reads as absent, not as an error", async () => {
@@ -633,44 +618,10 @@ describe("misbehaving endpoints (T12)", () => {
         : undefined,
     );
 
-    const { views } = await compareEndpoints(registry, [proxy.endpoint("early")], a4, deployedAt);
+    const { finalized } = await compareEndpoints(registry, [proxy.endpoint("early")], a4, deployedAt);
 
-    expect(views[0]?.finalized).toMatchObject({ blockNumber: 1n, asset: null });
-  });
-
-  test("compareEndpoints deduplicates identical URLs and reports incomplete on failed shared-height reads", async () => {
-    const a4 = await issue(alice);
-    const issuedAt = await client().getBlockNumber();
-    const dupes = await compareEndpoints(registry, [rpc1, { ...rpc1, id: "rpc1-copy", name: "RPC 1 copy" }], a4, deployedAt);
-    expect(dupes.views.length).toBe(2);
-    expect(dupes.sharedFinalized).toBeNull();
-
-    // Different final heights for lagging and flaky; flaky fails at the shared one.
-    await run(alice, { kind: "transfer", assetId: a4, to: bob.address });
-    const issuedHex = `0x${issuedAt.toString(16)}`;
-    proxy.handle((call, forward) =>
-      call.method === "eth_getBlockByNumber" && call.params?.[0] === "finalized"
-        ? forward({ ...call, params: [issuedHex, ...(call.params?.slice(1) ?? [])] }).then((a) => rpcResult(call, a.result))
-        : undefined,
-    );
-    const flaky = startProxy(chain.url);
-    try {
-      flaky.handle((call) =>
-        call.method === "eth_getBlockByNumber" && call.params?.[0] === issuedHex
-          ? rpcError(call, -32000, "missing trie node")
-          : undefined,
-      );
-      const { sharedFinalized } = await compareEndpoints(
-        registry,
-        [proxy.endpoint("lagging"), flaky.endpoint("flaky-shared")],
-        a4,
-        deployedAt,
-      );
-      expect(sharedFinalized?.blockNumber).toBe(issuedAt);
-      expect(sharedFinalized?.status).toBe("incomplete");
-    } finally {
-      flaky.stop();
-    }
+    expect(finalized?.blockNumber).toBe(1n);
+    expect(finalized?.readings[0]?.reading).toMatchObject({ asset: null });
   });
 
   test("JSON-RPC -32603 nonce refusal does not fail over to the second endpoint", async () => {
