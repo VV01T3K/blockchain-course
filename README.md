@@ -115,8 +115,8 @@ the signer with the asset's owner.
 
 The web app has no server of its own. It reads everything about assets from the
 contract and keeps only convenience data in the browser's local storage: the
-users' private keys, endpoint settings, the results log and prepared
-transactions. It signs every transaction in the browser and sends only the
+users' private keys, endpoint settings and prepared transactions. The results
+log lives only until the page is reloaded. It signs every transaction in the browser and sends only the
 signed bytes.
 
 ### What our code does and what the network does
