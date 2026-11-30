@@ -22,7 +22,6 @@ import {
   type TransactionSerialized,
   UnknownRpcError,
   createPublicClient,
-  decodeFunctionData,
   encodeFunctionData,
   getAddress,
   getContractError,
@@ -453,24 +452,6 @@ function contractCall(operation: Operation) {
   }
 }
 
-function decodeOperation(input: Hex): Operation | null {
-  try {
-    const call = decodeFunctionData({ abi: assetRegistryAbi, data: input });
-    switch (call.functionName) {
-      case "issue":
-        return { kind: "issue", assetId: call.args[0], to: call.args[1], label: call.args[2] };
-      case "transfer":
-        return { kind: "transfer", assetId: call.args[0], to: call.args[1] };
-      case "redeem":
-        return { kind: "redeem", assetId: call.args[0] };
-      default:
-        return null;
-    }
-  } catch {
-    return null;
-  }
-}
-
 async function estimateOperationGas(
   client: PublicClient,
   registry: Registry,
@@ -598,17 +579,9 @@ async function findReceipt(client: PublicClient, hash: Hex) {
 async function explainRevert(
   client: PublicClient,
   registry: Registry,
-  hash: Hex,
   blockNumber: bigint,
-  known?: { from: Address; operation: Operation },
+  call: { from: Address; operation: Operation },
 ): Promise<string> {
-  let call = known;
-  if (!call) {
-    const tx = await client.getTransaction({ hash });
-    const operation = tx.to && getAddress(tx.to) === getAddress(registry.address) ? decodeOperation(tx.input) : null;
-    if (!operation) return tx.input === "0x" ? "ETH transfer reverted" : "the transaction reverted";
-    call = { from: tx.from, operation };
-  }
   try {
     await estimateOperationGas(client, registry, call.from, call.operation, blockNumber - 1n);
   } catch (error) {
@@ -674,12 +647,14 @@ async function outcomeFromReceipt(
   if (receipt.status === "success") {
     return { outcome: "SUCCESS", hash: tx.hash, blockNumber: receipt.blockNumber, endpoint };
   }
-  const known = tx.operation && tx.from ? { from: tx.from, operation: tx.operation } : undefined;
+  const call = tx.operation && tx.from ? { from: tx.from, operation: tx.operation } : null;
   const reason =
     tx.predictedRejection ||
-    (await explainRevert(clientFor(registry, via), registry, tx.hash, receipt.blockNumber, known).catch(
-      (error) => `reverted (the reason could not be read: ${describeError(error)})`,
-    ));
+    (call
+      ? await explainRevert(clientFor(registry, via), registry, receipt.blockNumber, call).catch(
+          (error) => `reverted (the reason could not be read: ${describeError(error)})`,
+        )
+      : "the transaction reverted");
   return { outcome: "REJECTED", stage: "reverted", reason, hash: tx.hash, blockNumber: receipt.blockNumber, endpoint };
 }
 
@@ -836,16 +811,6 @@ export async function sendPrepared(
   } catch (error) {
     return { outcome: "FAILED", reason: describeError(error), hash };
   }
-}
-
-export async function resolveTransaction(
-  registry: Registry,
-  endpoints: Endpoint[],
-  hash: Hex,
-  context: { from?: Address; nonce?: number } = {},
-): Promise<Outcome | null> {
-  const { pollMs } = timing(registry, {});
-  return track(registry, endpoints, { hash, ...context }, Date.now(), pollMs);
 }
 
 export async function executeOperation(

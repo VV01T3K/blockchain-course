@@ -21,7 +21,6 @@ import {
   readAsset,
   readIssuer,
   readOwner,
-  resolveTransaction,
   sendEth,
   sendPrepared,
   uuidToAssetId,
@@ -40,7 +39,7 @@ import {
   sanitizeKeyStore,
   shortAddress,
 } from "./lib/identities.ts";
-import { type Attempt, type LogEntry, NOT_SENT, type PreparedItem, asArray } from "./lib/records.ts";
+import { type Attempt, type LogEntry, type PreparedItem, RELOADED, asArray } from "./lib/records.ts";
 import { usePersistentState } from "./lib/storage.ts";
 
 export type EndpointStatus = { blockNumber: bigint } | EndpointError;
@@ -142,7 +141,7 @@ function Workspace(props: {
 
   const [keys, setKeys] = usePersistentState<KeyStore>(KEYS_STORAGE_KEY, {}, sanitizeKeyStore);
   const [actor, setActor] = usePersistentState<Role>("asset-registry:actor", "Alice", sanitizeRole);
-  const [log, setLog] = usePersistentState<LogEntry[]>(`${namespace}:log`, [], asArray);
+  const [log, setLog] = useState<LogEntry[]>([]);
   const [prepared, setPrepared] = usePersistentState<PreparedItem[]>(`${namespace}:prepared`, [], asArray);
 
   const [assets, setAssets] = useState<Asset[] | null>(null);
@@ -159,19 +158,9 @@ function Workspace(props: {
     [endpoints, endpointStatus],
   );
 
-  // A ref, so the poll loop doesn't restart on every log update.
-  const pendingRef = useRef({ log, prepared });
-  pendingRef.current = { log, prepared };
-
-  const following = useRef(new Set<string>());
-
   useEffect(() => {
-    setLog((entries) => entries.map((e) => (e.outcome || e.sent ? e : { ...e, outcome: NOT_SENT })));
     setPrepared((items) =>
-      items.map((item) => ({
-        ...item,
-        attempts: item.attempts.map((a) => (a.outcome || a.sent ? a : { ...a, outcome: NOT_SENT })),
-      })),
+      items.map((item) => ({ ...item, attempts: item.attempts.map((a) => (a.outcome ? a : { ...a, outcome: RELOADED })) })),
     );
   }, []);
 
@@ -228,31 +217,6 @@ function Workspace(props: {
       setLoadError(describeError(error));
     }
     setRevision((n) => n + 1);
-
-    const unresolved = (outcome: Outcome | null) => !outcome || (outcome.outcome === "FAILED" && outcome.pending === true);
-    const { log: entries, prepared: items } = pendingRef.current;
-    const jobs: Promise<void>[] = [];
-    for (const entry of entries) {
-      if (!unresolved(entry.outcome) || !entry.sent || following.current.has(entry.id)) continue;
-      const sent = entry.sent;
-      jobs.push(
-        resolveTransaction(registry, validated, sent.hash, { from: sent.from, nonce: sent.nonce }).then((outcome) => {
-          if (outcome) setLog((list) => list.map((e) => (e.id === entry.id ? { ...e, outcome } : e)));
-        }),
-      );
-    }
-    for (const item of items) {
-      const tx = item.transaction;
-      for (const attempt of item.attempts) {
-        if (!unresolved(attempt.outcome) || !attempt.sent || !tx.hash || following.current.has(attempt.id)) continue;
-        jobs.push(
-          resolveTransaction(registry, validated, tx.hash, { from: tx.from, nonce: tx.nonce }).then((outcome) => {
-            if (outcome) setAttempt(item.id, attempt.id, { outcome });
-          }),
-        );
-      }
-    }
-    void Promise.allSettled(jobs);
   }, [registry, endpoints, keys]);
 
   useEffect(() => {
@@ -304,7 +268,6 @@ function Workspace(props: {
       text: describeOperation(operation, assets ?? [], keys),
       assetId: operation.assetId,
     });
-    following.current.add(logId);
     markBusy(operation.assetId, true);
     try {
       const account = accountOf(keys, role);
@@ -319,7 +282,6 @@ function Workspace(props: {
       );
       updateLog(logId, { outcome });
     } finally {
-      following.current.delete(logId);
       markBusy(operation.assetId, false);
     }
     await refresh();
@@ -330,7 +292,6 @@ function Workspace(props: {
   const fund = async (role: Role, value: bigint) => {
     const to = addressOf(keys, role);
     const logId = addLog({ actor: "Issuer", text: `SEND ${fundAmount} ETH to ${role} for fees` });
-    following.current.add(logId);
     try {
       const from = accountOf(keys, "Issuer");
       if (!from || !to) {
@@ -346,7 +307,6 @@ function Workspace(props: {
       );
       updateLog(logId, { outcome });
     } finally {
-      following.current.delete(logId);
     }
     await refresh();
   };
@@ -364,7 +324,7 @@ function Workspace(props: {
           ? p
           : {
               ...p,
-              attempts: [...p.attempts, { id: attemptId, time: Date.now(), endpoint: endpoint.name, outcome: null, sent: false }],
+              attempts: [...p.attempts, { id: attemptId, time: Date.now(), endpoint: endpoint.name, outcome: null }],
             },
       ),
     );
@@ -373,20 +333,13 @@ function Workspace(props: {
       text: item.title,
       assetId: tx.operation.assetId,
     });
-    following.current.add(logId);
-    following.current.add(attemptId);
     try {
       const outcome = await sendPrepared(registry, [endpoint], tx, {
-        onBroadcast: (sent) => {
-          setAttempt(itemId, attemptId, { sent: true });
-          updateLog(logId, { sent });
-        },
+        onBroadcast: (sent) => updateLog(logId, { sent }),
       });
       setAttempt(itemId, attemptId, { outcome });
       updateLog(logId, { outcome });
     } finally {
-      following.current.delete(logId);
-      following.current.delete(attemptId);
     }
     await refresh();
   };

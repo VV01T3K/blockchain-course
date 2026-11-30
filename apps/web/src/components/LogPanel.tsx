@@ -13,7 +13,7 @@ export function LogPanel({ registry, entries, setEntries }: Props) {
   return (
     <Section
       title="Results"
-      hint="Every transaction sent from this browser, newest first."
+      hint="Every transaction sent since the page was opened, newest first."
       className="results"
       actions={
         entries.length > 0 ? (
@@ -21,7 +21,7 @@ export function LogPanel({ registry, entries, setEntries }: Props) {
             type="button"
             className="link"
             onClick={() => {
-              if (confirm("Clear the results? Pending transactions will no longer be followed.")) setEntries([]);
+              setEntries([])
             }}
           >
             Clear

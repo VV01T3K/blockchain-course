@@ -16,7 +16,6 @@ export type Attempt = {
   time: number;
   endpoint: string;
   outcome: Outcome | null;
-  sent: boolean;
 };
 
 export type PreparedItem = {
@@ -29,8 +28,8 @@ export type PreparedItem = {
 
 export const asArray = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
 
-export const NOT_SENT: Outcome = {
+export const RELOADED: Outcome = {
   outcome: "FAILED",
-  reason: "the page was reloaded before the transaction was sent",
+  reason: "the page was reloaded before the result came in",
   hash: null,
 };

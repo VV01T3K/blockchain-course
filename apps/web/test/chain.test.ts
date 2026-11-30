@@ -23,7 +23,6 @@ import {
   readIssuer,
   readOwner,
   recoverSigner,
-  resolveTransaction,
   sendEth,
   sendPrepared,
   signOperation,
@@ -414,16 +413,11 @@ describe("conflicting operations (T13)", () => {
       const charlieSent = broadcast();
       const second = sendPrepared(registry, [rpc2], competing, { onBroadcast: charlieSent.onBroadcast });
       await charlieSent.promise;
-      expect(await resolveTransaction(registry, [rpc1], competing.hash as Hex)).toBeNull();
 
       await chain.admin.mine({ blocks: 1 });
 
       expect(await first).toMatchObject({ outcome: "REJECTED", stage: "not-included" });
       expect(await second).toMatchObject({ outcome: "SUCCESS" });
-      expect(
-        await resolveTransaction(registry, [rpc1], toBob.hash as Hex, { from: alice.address, nonce: toBob.nonce }),
-      ).toMatchObject({ outcome: "REJECTED", stage: "not-included" });
-      expect(await resolveTransaction(registry, [rpc1], competing.hash as Hex)).toMatchObject({ outcome: "SUCCESS" });
     } finally {
       await chain.admin.setAutomine(true);
     }
@@ -693,20 +687,6 @@ describe("misbehaving endpoints (T12)", () => {
     } finally {
       second.stop();
     }
-  });
-
-  test("resolveTransaction finds a mined receipt on RPC 2 when RPC 1 is responsive but lagging", async () => {
-    const a4 = await issue(alice);
-    const tx = await signOperation(client(), registry, alice, { kind: "transfer", assetId: a4, to: bob.address });
-    const sent = await sendPrepared(registry, [rpc1], tx);
-    expect(sent.outcome).toBe("SUCCESS");
-
-    proxy.handle((call) => (call.method === "eth_getTransactionReceipt" ? rpcResult(call, null) : undefined));
-    const resolved = await resolveTransaction(registry, [proxy.endpoint("lagging"), rpc1], tx.hash as Hex, {
-      from: alice.address,
-      nonce: tx.nonce,
-    });
-    expect(resolved).toMatchObject({ outcome: "SUCCESS", hash: tx.hash });
   });
 });
 
