@@ -71,7 +71,10 @@ Run from the repository root.
 7. In the app, under **Accounts**:
    - import the Issuer key (the `DEPLOYER_PRIVATE_KEY` value from `.env`),
    - click **Create keys for Alice, Bob, Charlie**,
-   - click **Fund Alice, Bob & Charlie** (0.01 ETH each, sent one after another).
+   - click **Fund Alice, Bob & Charlie** (0.01 ETH each, sent one after another),
+   - click **Save keys to file** and keep the file and its password. Keys live
+     only in this browser at this exact address (`http://localhost:5173`);
+     **Load keys from file** brings them back in any other browser.
 
 Every deployment is a new, empty registry. Running `bun run deploy` again and
 reloading the app is how the system is reset to a clean state. The users' keys
@@ -143,7 +146,7 @@ Nothing can be fixed during the slot, so check all of this beforehand:
 - [ ] `bun run acceptance` passes (T1-T14 on a local chain).
 - [ ] `bun run deploy` was run, so the registry is empty, and the app was reloaded.
 - [ ] Two RPC endpoints from **different providers** are listed under **Endpoints**, both working.
-- [ ] **Accounts** has keys for the Issuer, Alice, Bob and Charlie.
+- [ ] **Accounts** has keys for the Issuer, Alice, Bob and Charlie, and they are saved to a key file.
 - [ ] Alice, Bob and Charlie have ETH (**Fund Alice, Bob & Charlie**).
 - [ ] Plan to run T13 early: T14 needs about 15 minutes of waiting for finality.
 
