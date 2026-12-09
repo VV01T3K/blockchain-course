@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import type { Address, Hex } from "viem";
 import { type Asset, type Operation, assetIdToUuid, newAssetId } from "../lib/chain.ts";
 import { assetName, describeOutcome, nextLabel, shortUuid } from "../lib/format.ts";
-import { type KeyStore, ROLES, type Role, addressOf } from "../lib/identities.ts";
+import { type Addresses, ROLES, type Role, addressOf } from "../lib/identities.ts";
 import type { LogEntry } from "../lib/records.ts";
 import { AddressText, CopyButton, OutcomeBadge, Section, StatusBadge } from "./common.tsx";
 
@@ -14,7 +14,7 @@ export type Lookup =
 
 type Props = {
   assets: Asset[] | null;
-  keys: KeyStore;
+  addresses: Addresses;
   actor: Role;
   selected: Hex | null;
   busy: ReadonlySet<Hex>;
@@ -72,17 +72,17 @@ export function AssetsPanel(props: Props) {
   );
 }
 
-function IssueForm({ assets, keys, onRun }: Props & { assets: Asset[] }) {
+function IssueForm({ assets, addresses, onRun }: Props & { assets: Asset[] }) {
   const [label, setLabel] = useState("");
   const [recipient, setRecipient] = useState<Role>("Alice");
   const id = useId();
   const suggested = nextLabel(assets);
-  const to = addressOf(keys, recipient);
-  const hasIssuer = Boolean(keys.Issuer);
+  const to = addressOf(addresses, recipient);
+  const hasIssuer = Boolean(addresses.Issuer);
   const problem = !hasIssuer
     ? "Add the Issuer key under Accounts to issue licenses."
     : !to
-      ? `${recipient} has no address yet. Create keys under Accounts.`
+      ? `${recipient} has no address yet. Create a key under Accounts.`
       : null;
 
   return (
@@ -123,7 +123,7 @@ function IssueForm({ assets, keys, onRun }: Props & { assets: Asset[] }) {
   );
 }
 
-function LookupForm({ keys, onLookup }: Props) {
+function LookupForm({ addresses, onLookup }: Props) {
   const [uuid, setUuid] = useState("");
   const [result, setResult] = useState<Lookup | null>(null);
   const [busy, setBusy] = useState(false);
@@ -156,7 +156,7 @@ function LookupForm({ keys, onLookup }: Props) {
           {result.kind === "found" ? (
             <>
               <strong>{assetName(result.asset)}</strong> owned by{" "}
-              <AddressText address={result.owner} keys={keys} copy />{" "}
+              <AddressText address={result.owner} addresses={addresses} copy />{" "}
               <StatusBadge status={result.asset.status} /> <span className="muted">via {result.endpoint}</span>
             </>
           ) : result.kind === "missing" ? (
@@ -175,10 +175,10 @@ function LookupForm({ keys, onLookup }: Props) {
 function AssetRow(
   props: Props & { asset: Asset; isSelected: boolean; isBusy: boolean; last: LogEntry | null },
 ) {
-  const { asset, keys, actor, last } = props;
+  const { asset, addresses, actor, last } = props;
   const [recipient, setRecipient] = useState<Role | null>(null);
   const target = recipient ?? ROLES.find((role) => role !== actor && role !== "Issuer") ?? "Alice";
-  const to = addressOf(keys, target);
+  const to = addressOf(addresses, target);
   const uuid = assetIdToUuid(asset.id);
   const name = assetName(asset);
 
@@ -194,7 +194,7 @@ function AssetRow(
         </span>
       </td>
       <td data-label="Owner">
-        <AddressText address={asset.owner} keys={keys} compact />
+        <AddressText address={asset.owner} addresses={addresses} compact />
       </td>
       <td data-label="Status">
         <span className="row tight nowrap">

@@ -10,7 +10,7 @@ Course instructions state that a team using a public blockchain must be able to 
 | R4 non-owner rejected | `transfer()` reverts with `NotOwner` | Reverted transactions change no state |
 | R5 redeem | `redeem()` checks owner and `ACTIVE` status, sets `REDEEMED`, keeps owner | Executes the contract and updates state |
 | R6 blocked after redeem | `transfer()` and `redeem()` revert with `AssetNotActive` | Reverted transactions change no state |
-| R7 authorization | Contract checks `msg.sender == owner`; keys stay and sign in browser local storage only | Verifies every transaction signature and rejects unsigned ones |
+| R7 authorization | Contract checks `msg.sender == owner`; each user's key is stored in the browser encrypted with that user's own password, unlocked only in memory to sign; no server or database holds it, and the Issuer cannot use it without the password | Verifies every transaction signature and rejects unsigned ones |
 | R8 no replay | Nothing (contract never sees a replay) | Account nonce can be used only once |
 | R9 history | `_record()` stores `opId`, type, `assetId`, `from`, `to` for every operation; `getHistory()` reads it | Stores the history permanently on-chain |
 | R10 independent check | `bun run inspect` reads the contract directly over RPC without the web app | Exposes the same public state to any RPC or block explorer |

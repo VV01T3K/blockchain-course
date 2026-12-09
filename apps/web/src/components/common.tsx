@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import type { Address } from "viem";
 import type { Outcome } from "../lib/chain.ts";
-import { type KeyStore, roleOf, shortAddress } from "../lib/identities.ts";
+import { type Addresses, roleOf, shortAddress } from "../lib/identities.ts";
 
 export function Section(props: {
   title: ReactNode;
@@ -96,13 +96,13 @@ export function ExternalLink({ href, children }: { href: string | null; children
 
 export function AddressText(props: {
   address: Address | null;
-  keys: KeyStore;
+  addresses: Addresses;
   copy?: boolean;
   compact?: boolean;
 }) {
   const { address } = props;
   if (!address) return <span className="muted">none</span>;
-  const role = roleOf(props.keys, address);
+  const role = roleOf(props.addresses, address);
   if (role && props.compact) {
     return (
       <span className="role" title={address}>

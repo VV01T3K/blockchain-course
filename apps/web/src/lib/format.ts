@@ -1,6 +1,6 @@
 import { type Address, type Hex, formatEther } from "viem";
 import { type Asset, type Operation, type Outcome, type Registry, assetIdToUuid } from "./chain.ts";
-import { type KeyStore, displayAddress } from "./identities.ts";
+import { type Addresses, displayAddress } from "./identities.ts";
 
 export function shortUuid(assetId: Hex): string {
   return `${assetIdToUuid(assetId).slice(0, 8)}…`;
@@ -33,10 +33,10 @@ export function explorerLink(registry: Registry, kind: "tx" | "address", value: 
   return base ? `${base}/${kind}/${value}` : null;
 }
 
-export function describeOperation(operation: Operation, assets: Asset[], keys: KeyStore): string {
+export function describeOperation(operation: Operation, assets: Asset[], addresses: Addresses): string {
   const asset = assets.find((a) => a.id === operation.assetId);
   const name = asset ? assetName(asset) : operation.kind === "issue" ? operation.label : shortUuid(operation.assetId);
-  const to = (address: Address) => displayAddress(keys, address);
+  const to = (address: Address) => displayAddress(addresses, address);
   switch (operation.kind) {
     case "issue":
       return `ISSUE ${name} to ${to(operation.to)}`;

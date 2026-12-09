@@ -950,3 +950,27 @@ details[open] summary {
   gap: 4px 20px;
   font-size: 0.875rem;
 }
+
+dialog.unlock {
+  width: min(420px, calc(100vw - 32px));
+  color: var(--text);
+}
+
+dialog.unlock::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+
+dialog.unlock .stack {
+  display: grid;
+  gap: 10px;
+}
+
+dialog.unlock h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+code.wrap {
+  overflow-wrap: anywhere;
+  font-size: 0.85em;
+}

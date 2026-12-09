@@ -30,7 +30,7 @@ import {
   uuidToAssetId,
   withFailover,
 } from "../src/lib/chain.ts";
-import { parsePrivateKey, sanitizeKeyStore } from "../src/lib/identities.ts";
+import { parsePrivateKey } from "../src/lib/identities.ts";
 import { DEAD_URL, rpcError, rpcResult, startLocalChain, startProxy, waitUntil } from "./localChain.ts";
 
 let chain: Awaited<ReturnType<typeof startLocalChain>>;
@@ -472,14 +472,6 @@ describe("keys", () => {
     expect(() => parsePrivateKey(`0x${"f".repeat(64)}`)).toThrow(/not a valid private key/);
     expect(() => parsePrivateKey("0x1234")).toThrow(/64 hexadecimal/);
     expect(parsePrivateKey(` ${"AB".repeat(32)} `)).toBe(`0x${"ab".repeat(32)}`);
-  });
-
-  test("damaged stored keys are dropped, good ones kept", () => {
-    const good = `0x${"11".repeat(32)}` as const;
-    expect(sanitizeKeyStore({ Alice: good, Bob: `0x${"0".repeat(64)}`, Charlie: 42, Mallory: good })).toEqual({
-      Alice: good,
-    });
-    expect(sanitizeKeyStore("nonsense")).toEqual({});
   });
 });
 

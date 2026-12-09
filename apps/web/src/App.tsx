@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Address, Hex } from "viem";
+import type { PrivateKeyAccount } from "viem/accounts";
 import { hardhat } from "viem/chains";
 import { AccountsPanel } from "./components/AccountsPanel.tsx";
 import { AssetDetail } from "./components/AssetDetail.tsx";
@@ -7,6 +8,7 @@ import { AssetsPanel, type Lookup } from "./components/AssetsPanel.tsx";
 import { EndpointsPanel } from "./components/EndpointsPanel.tsx";
 import { LogPanel } from "./components/LogPanel.tsx";
 import { PreparedPanel } from "./components/PreparedPanel.tsx";
+import { UnlockDialog } from "./components/UnlockDialog.tsx";
 import { CopyButton, ExternalLink } from "./components/common.tsx";
 import {
   type Asset,
@@ -33,12 +35,12 @@ import {
   type KeyStore,
   ROLES,
   type Role,
-  accountOf,
+  accountFromKey,
   addressOf,
   roleOf,
-  sanitizeKeyStore,
   shortAddress,
 } from "./lib/identities.ts";
+import { type Vault, addressesOf, isProtected, sanitizeVault } from "./lib/vault.ts";
 import { type Attempt, type LogEntry, type PreparedItem, RELOADED, asArray } from "./lib/records.ts";
 import { usePersistentState } from "./lib/storage.ts";
 
@@ -139,7 +141,41 @@ function Workspace(props: {
   const namespace = `asset-registry:${registry.chain.id}:${registry.address}`;
   const isLocal = registry.chain.id === hardhat.id;
 
-  const [keys, setKeys] = usePersistentState<KeyStore>(KEYS_STORAGE_KEY, {}, sanitizeKeyStore);
+  const [vault, setVault] = usePersistentState<Vault>(KEYS_STORAGE_KEY, {}, sanitizeVault);
+  const addresses = useMemo(() => addressesOf(vault), [vault]);
+  // Unlocked keys live only here, in memory; a reload locks them all again.
+  const [unlocked, setUnlockedState] = useState<KeyStore>({});
+  const unlockedRef = useRef<KeyStore>({});
+  const setUnlocked = (change: (previous: KeyStore) => KeyStore) => {
+    unlockedRef.current = change(unlockedRef.current);
+    setUnlockedState(unlockedRef.current);
+  };
+  const vaultRef = useRef(vault);
+  vaultRef.current = vault;
+  const [asking, setAsking] = useState<{ role: Role; done: (key: Hex | null) => void } | null>(null);
+  const prompts = useRef<Promise<unknown>>(Promise.resolve());
+
+  // The account to sign with: asks for the user's password when the key is locked.
+  const signerFor = (role: Role): Promise<PrivateKeyAccount | null> => {
+    const ask = async (): Promise<PrivateKeyAccount | null> => {
+      const stored = vaultRef.current[role];
+      if (!stored) return null;
+      if (!isProtected(stored)) return accountFromKey(stored.plain);
+      const known = unlockedRef.current[role];
+      if (known) return accountFromKey(known);
+      const key = await new Promise<Hex | null>((done) => setAsking({ role, done }));
+      setAsking(null);
+      if (!key) return null;
+      setUnlocked((previous) => ({ ...previous, [role]: key }));
+      return accountFromKey(key);
+    };
+    // One password prompt at a time.
+    const next = prompts.current.then(ask, ask);
+    prompts.current = next.catch(() => undefined);
+    return next;
+  };
+  const missingSigner = (role: Role) =>
+    vault[role] ? `cancelled: ${role}'s password was not entered` : `${role} has no key in this browser`;
   const [actor, setActor] = usePersistentState<Role>("asset-registry:actor", "Alice", sanitizeRole);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [prepared, setPrepared] = usePersistentState<PreparedItem[]>(`${namespace}:prepared`, [], asArray);
@@ -201,7 +237,7 @@ function Workspace(props: {
           listAssets(client, registry),
           readIssuer(client, registry),
           ...ROLES.map((role) => {
-            const address = addressOf(keys, role);
+            const address = addressOf(addresses, role);
             return address ? client.getBalance({ address }) : null;
           }),
         ]);
@@ -217,7 +253,7 @@ function Workspace(props: {
       setLoadError(describeError(error));
     }
     setRevision((n) => n + 1);
-  }, [registry, endpoints, keys]);
+  }, [registry, endpoints, addresses]);
 
   useEffect(() => {
     void refresh();
@@ -265,14 +301,14 @@ function Workspace(props: {
   const runOperation = async (role: Role, operation: Operation) => {
     const logId = addLog({
       actor: role,
-      text: describeOperation(operation, assets ?? [], keys),
+      text: describeOperation(operation, assets ?? [], addresses),
       assetId: operation.assetId,
     });
     markBusy(operation.assetId, true);
     try {
-      const account = accountOf(keys, role);
+      const account = await signerFor(role);
       if (!account) {
-        updateLog(logId, { outcome: { outcome: "FAILED", reason: `${role} has no key in this browser`, hash: null } });
+        updateLog(logId, { outcome: { outcome: "FAILED", reason: missingSigner(role), hash: null } });
         return;
       }
       const { outcome } = await inQueue(account.address, () =>
@@ -290,13 +326,13 @@ function Workspace(props: {
   const fundAmount = isLocal ? "1" : "0.01";
 
   const fund = async (role: Role, value: bigint) => {
-    const to = addressOf(keys, role);
+    const to = addressOf(addresses, role);
     const logId = addLog({ actor: "Issuer", text: `SEND ${fundAmount} ETH to ${role} for fees` });
     try {
-      const from = accountOf(keys, "Issuer");
+      const from = to ? await signerFor("Issuer") : null;
       if (!from || !to) {
         updateLog(logId, {
-          outcome: { outcome: "FAILED", reason: "the Issuer or the recipient has no key in this browser", hash: null },
+          outcome: { outcome: "FAILED", reason: to ? missingSigner("Issuer") : `${role} has no key in this browser`, hash: null },
         });
         return;
       }
@@ -329,7 +365,7 @@ function Workspace(props: {
       ),
     );
     const logId = addLog({
-      actor: tx.signer ? (roleOf(keys, tx.signer) ?? shortAddress(tx.signer)) : "Unsigned",
+      actor: tx.signer ? (roleOf(addresses, tx.signer) ?? shortAddress(tx.signer)) : "Unsigned",
       text: item.title,
       assetId: tx.operation.assetId,
     });
@@ -392,7 +428,7 @@ function Workspace(props: {
           <legend>Sign transfer &amp; redeem as</legend>
           <div className="segmented">
             {ROLES.map((role) => {
-              const hasKey = Boolean(keys[role]);
+              const hasKey = Boolean(addresses[role]);
               const balance = balances[role];
               const pending = pendingBy(role);
               const cue = !hasKey ? "no key" : balance === 0n ? "no ETH" : pending ? `${pending} pending` : formatEth(balance);
@@ -426,7 +462,7 @@ function Workspace(props: {
           <div className="col">
             <AssetsPanel
               assets={assets}
-              keys={keys}
+              addresses={addresses}
               actor={actor}
               selected={selected}
               busy={busyAssets}
@@ -442,7 +478,7 @@ function Workspace(props: {
                 deploymentBlock={BigInt(props.deployment.blockNumber)}
                 endpoints={usableEndpoints}
                 asset={selectedAsset}
-                keys={keys}
+                addresses={addresses}
                 revision={revision}
                 onClose={() => setSelected(null)}
               />
@@ -451,18 +487,29 @@ function Workspace(props: {
               registry={registry}
               endpoints={usableEndpoints}
               assets={assets ?? []}
-              keys={keys}
+              addresses={addresses}
               actor={actor}
               items={prepared}
               setItems={setPrepared}
               onSend={sendItem}
+              signerFor={signerFor}
             />
           </div>
           <div className="col">
             <LogPanel registry={registry} entries={log} setEntries={setLog} />
             <AccountsPanel
-              keys={keys}
-              setKeys={setKeys}
+              vault={vault}
+              setVault={setVault}
+              unlocked={unlocked}
+              onUnlock={(role) => void signerFor(role)}
+              onRemember={(role, key) => setUnlocked((previous) => ({ ...previous, [role]: key }))}
+              onLock={(role) =>
+                setUnlocked((previous) => {
+                  const next = { ...previous };
+                  delete next[role];
+                  return next;
+                })
+              }
               balances={balances}
               issuer={issuer}
               isLocal={isLocal}
@@ -480,6 +527,13 @@ function Workspace(props: {
           </div>
         </div>
       </main>
+      {asking ? (
+        <UnlockDialog
+          role={asking.role}
+          stored={vault[asking.role]!}
+          onDone={asking.done}
+        />
+      ) : null}
     </>
   );
 }

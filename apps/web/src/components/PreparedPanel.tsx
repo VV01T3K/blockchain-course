@@ -12,7 +12,8 @@ import {
   withFailover,
 } from "../lib/chain.ts";
 import { assetName, describeOperation, describeOutcome, formatTime, shortHash } from "../lib/format.ts";
-import { type KeyStore, ROLES, type Role, accountOf, addressOf } from "../lib/identities.ts";
+import type { PrivateKeyAccount } from "viem/accounts";
+import { type Addresses, ROLES, type Role, addressOf } from "../lib/identities.ts";
 import type { PreparedItem } from "../lib/records.ts";
 import { AddressText, CopyButton, OutcomeBadge, Section } from "./common.tsx";
 
@@ -20,17 +21,19 @@ type Props = {
   registry: Registry;
   endpoints: Endpoint[];
   assets: Asset[];
-  keys: KeyStore;
+  addresses: Addresses;
   actor: Role;
   items: PreparedItem[];
   setItems: (next: PreparedItem[] | ((previous: PreparedItem[]) => PreparedItem[])) => void;
   onSend: (itemId: string, endpointId: string) => Promise<void>;
+  // Asks for the user's password if their key is locked; null if not given.
+  signerFor: (role: Role) => Promise<PrivateKeyAccount | null>;
 };
 
 type Signer = Role | "nobody";
 
 export function PreparedPanel(props: Props) {
-  const { endpoints, items, setItems, onSend, keys } = props;
+  const { endpoints, items, setItems, onSend, addresses } = props;
   const [via, setVia] = useState<Record<string, string>>({});
   const [checked, setChecked] = useState<Record<string, boolean>>({});
 
@@ -119,13 +122,13 @@ export function PreparedPanel(props: Props) {
                     <div>
                       <dt>Signature</dt>
                       <dd>
-                        <RecoveredSigner raw={tx.raw} keys={keys} />
+                        <RecoveredSigner raw={tx.raw} addresses={addresses} />
                       </dd>
                     </div>
                     <div>
                       <dt>On behalf of</dt>
                       <dd>
-                        <AddressText address={tx.from} keys={keys} />
+                        <AddressText address={tx.from} addresses={addresses} />
                       </dd>
                     </div>
                     <div>
@@ -216,7 +219,7 @@ export function PreparedPanel(props: Props) {
   );
 }
 
-function PrepareForm({ registry, endpoints, assets, keys, actor, setItems }: Props) {
+function PrepareForm({ registry, endpoints, assets, addresses, actor, setItems, signerFor }: Props) {
   const [kind, setKind] = useState<"transfer" | "redeem">("transfer");
   const [assetId, setAssetId] = useState<Hex | "">("");
   const [recipient, setRecipient] = useState<Role>("Bob");
@@ -230,20 +233,23 @@ function PrepareForm({ registry, endpoints, assets, keys, actor, setItems }: Pro
   const prepare = async () => {
     setError(null);
     if (!asset) return setError("Issue a license first.");
-    const to = addressOf(keys, recipient);
-    if (kind === "transfer" && !to) return setError(`${recipient} has no address yet. Create keys under Accounts.`);
+    const to = addressOf(addresses, recipient);
+    if (kind === "transfer" && !to) return setError(`${recipient} has no address yet. Create a key under Accounts.`);
     const operation: Operation =
       kind === "transfer" && to ? { kind: "transfer", assetId: asset.id, to } : { kind: "redeem", assetId: asset.id };
 
     setBusy(true);
     try {
-      const { value: transaction } = await withFailover(registry, endpoints, (client) => {
-        if (chosenSigner === "nobody") return unsignedOperation(client, registry, asset.owner, operation);
-        const account = accountOf(keys, chosenSigner);
-        if (!account) throw new Error(`${chosenSigner} has no key in this browser.`);
-        return signOperation(client, registry, account, operation);
-      });
-      const title = `${describeOperation(operation, assets, keys)}, ${
+      const account = chosenSigner === "nobody" ? null : await signerFor(chosenSigner);
+      if (chosenSigner !== "nobody" && !account) {
+        throw new Error(
+          addresses[chosenSigner] ? `${chosenSigner}'s password was not entered.` : `${chosenSigner} has no key in this browser.`,
+        );
+      }
+      const { value: transaction } = await withFailover(registry, endpoints, (client) =>
+        account ? signOperation(client, registry, account, operation) : unsignedOperation(client, registry, asset.owner, operation),
+      );
+      const title = `${describeOperation(operation, assets, addresses)}, ${
         chosenSigner === "nobody" ? "unsigned" : `signed by ${chosenSigner}`
       }`;
       setItems((previous) => [...previous, { id: crypto.randomUUID(), createdAt: Date.now(), title, transaction, attempts: [] }]);
@@ -315,7 +321,7 @@ function PrepareForm({ registry, endpoints, assets, keys, actor, setItems }: Pro
   );
 }
 
-function RecoveredSigner({ raw, keys }: { raw: Hex; keys: KeyStore }) {
+function RecoveredSigner({ raw, addresses }: { raw: Hex; addresses: Addresses }) {
   const [signer, setSigner] = useState<{ address: Address | null } | { error: string } | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -332,7 +338,7 @@ function RecoveredSigner({ raw, keys }: { raw: Hex; keys: KeyStore }) {
   if (!signer.address) return <span className="warn-text">none (unsigned)</span>;
   return (
     <span>
-      recovered <AddressText address={signer.address} keys={keys} copy />
+      recovered <AddressText address={signer.address} addresses={addresses} copy />
     </span>
   );
 }

@@ -13,7 +13,7 @@ import {
 } from "../lib/chain.ts";
 import { endpointHost } from "../lib/config.ts";
 import { assetName, formatDateTime, shortHash, shortUuid } from "../lib/format.ts";
-import type { KeyStore } from "../lib/identities.ts";
+import type { Addresses } from "../lib/identities.ts";
 import { AddressText, CopyButton, Section, StatusBadge } from "./common.tsx";
 
 type Props = {
@@ -21,14 +21,14 @@ type Props = {
   deploymentBlock: bigint;
   endpoints: Endpoint[];
   asset: Asset;
-  keys: KeyStore;
+  addresses: Addresses;
   revision: number;
   onClose: () => void;
 };
 
 type Loaded<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "error"; message: string };
 
-export function AssetDetail({ registry, deploymentBlock, endpoints, asset, keys, revision, onClose }: Props) {
+export function AssetDetail({ registry, deploymentBlock, endpoints, asset, addresses, revision, onClose }: Props) {
   const [comparison, setComparison] = useState<Loaded<EndpointComparison>>({ state: "loading" });
   const [history, setHistory] = useState<Loaded<HistoryEntry[]>>({ state: "loading" });
   const name = assetName(asset);
@@ -47,7 +47,7 @@ export function AssetDetail({ registry, deploymentBlock, endpoints, asset, keys,
 
   useEffect(load, [load, revision]);
 
-  const party = (address: `0x${string}` | null) => <AddressText address={address} keys={keys} />;
+  const party = (address: `0x${string}` | null) => <AddressText address={address} addresses={addresses} />;
 
   return (
     <Section

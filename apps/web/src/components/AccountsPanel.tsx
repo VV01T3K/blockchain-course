@@ -1,24 +1,36 @@
-import { useState } from "react";
-import { type Address, parseEther } from "viem";
+import { useRef, useState } from "react";
+import { type Address, type Hex, parseEther } from "viem";
 import type { Registry } from "../lib/chain.ts";
 import { explorerLink, formatEth } from "../lib/format.ts";
-import { decryptKeys, encryptKeys } from "../lib/keyBackup.ts";
 import {
   KEYS_STORAGE_KEY,
   type KeyStore,
   LOCAL_ISSUER_KEY,
   ROLES,
   type Role,
-  addressOf,
+  accountFromKey,
+  newPrivateKey,
   parsePrivateKey,
   shortAddress,
-  withNewKeys,
 } from "../lib/identities.ts";
+import {
+  FilePasswordNeeded,
+  type StoredKey,
+  type Vault,
+  isProtected,
+  protectKey,
+  readVaultFile,
+  vaultFile,
+} from "../lib/vault.ts";
 import { CopyButton, ExternalLink, Secret, Section } from "./common.tsx";
 
 type Props = {
-  keys: KeyStore;
-  setKeys: (next: KeyStore | ((previous: KeyStore) => KeyStore)) => void;
+  vault: Vault;
+  setVault: (next: Vault | ((previous: Vault) => Vault)) => void;
+  unlocked: KeyStore;
+  onUnlock: (role: Role) => void;
+  onRemember: (role: Role, key: Hex) => void;
+  onLock: (role: Role) => void;
   balances: Partial<Record<Role, bigint>>;
   issuer: Address | null;
   isLocal: boolean;
@@ -28,95 +40,70 @@ type Props = {
   onFund: (role: Role, value: bigint) => Promise<void>;
 };
 
-export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, registry, fundAmount, users, onFund }: Props) {
-  const [importing, setImporting] = useState<Role | null>(null);
+// What the key form for one account is doing.
+type KeyForm = { role: Role; mode: "create" | "import" | "protect" };
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function AccountsPanel(props: Props) {
+  const { vault, setVault, unlocked, balances, issuer, isLocal, registry, fundAmount, users, onFund } = props;
+  const [form, setForm] = useState<KeyForm | null>(null);
   const [inspecting, setInspecting] = useState<Role | null>(null);
-  const [text, setText] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const [funding, setFunding] = useState(false);
   const [open, setOpen] = useState<boolean | null>(null);
-  const [backup, setBackup] = useState<"save" | "load" | null>(null);
-  const [password, setPassword] = useState("");
-  const [repeat, setRepeat] = useState("");
-  const [backupFile, setBackupFile] = useState<File | null>(null);
-  const [backupError, setBackupError] = useState<string | null>(null);
-  const [backupDone, setBackupDone] = useState<string | null>(null);
-  const [backupBusy, setBackupBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const filePicker = useRef<HTMLInputElement>(null);
 
-  const missingUsers = users.filter((role) => !keys[role]);
-  const issuerAddress = addressOf(keys, "Issuer");
+  const issuerAddress = vault.Issuer?.address ?? null;
   const wrongIssuer = issuer && issuerAddress && issuerAddress !== issuer;
-  const unfunded = users.filter((role) => keys[role] && balances[role] === 0n);
-  const ready = ROLES.every((role) => keys[role]) && unfunded.length === 0 && !wrongIssuer;
+  const unfunded = users.filter((role) => vault[role] && balances[role] === 0n);
+  const unprotected = ROLES.filter((role) => vault[role] && !isProtected(vault[role]) && !isPublicTestKey(vault[role]));
+  const ready = ROLES.every((role) => vault[role]) && unfunded.length === 0 && !wrongIssuer && unprotected.length === 0;
+  const funded = users.filter((r) => vault[r]);
 
   const fundAll = async () => {
     setFunding(true);
     try {
       // One at a time: they share the Issuer's nonce.
-      for (const role of users) if (keys[role]) await onFund(role, parseEther(fundAmount));
+      for (const role of funded) await onFund(role, parseEther(fundAmount));
     } finally {
       setFunding(false);
     }
   };
 
-  const startImport = (role: Role) => {
-    setImporting(role);
-    setText("");
-    setError(null);
+  const store = (role: Role, stored: StoredKey, key: Hex) => {
+    setVault((previous) => ({ ...previous, [role]: stored }));
+    props.onRemember(role, key);
+    setForm(null);
   };
 
-  const submitImport = (role: Role) => {
+  const saveFile = () => {
     try {
-      const key = parsePrivateKey(text);
-      if (keys[role] && keys[role] !== key) {
-        const replace = confirm(
-          `Replace ${role}'s key? The current key exists only in this browser; without it, ${role}'s licenses and ETH cannot be used.`,
-        );
-        if (!replace) return;
-      }
-      setKeys((previous) => ({ ...previous, [role]: key }));
-      setImporting(null);
-      setText("");
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const startBackup = (mode: "save" | "load") => {
-    setBackup(backup === mode ? null : mode);
-    setPassword("");
-    setRepeat("");
-    setBackupFile(null);
-    setBackupError(null);
-    setBackupDone(null);
-  };
-
-  const saveBackup = async () => {
-    if (password !== repeat) return setBackupError("The two passwords differ.");
-    setBackupBusy(true);
-    try {
-      const text = await encryptKeys(keys, password);
+      const text = vaultFile(vault);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
       link.download = "license-registry-keys.json";
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 0);
-      setBackup(null);
-      setBackupDone("Keys saved to license-registry-keys.json. Keep the file and its password.");
     } catch (e) {
-      setBackupError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBackupBusy(false);
+      alert(message(e));
     }
   };
 
-  const loadBackup = async () => {
-    if (!backupFile) return setBackupError("Choose the key file.");
-    setBackupBusy(true);
+  const loadFile = async (file: File) => {
+    setLoading(true);
     try {
-      const loaded = await decryptKeys(await backupFile.text(), password);
-      const replaced = ROLES.filter((role) => loaded[role] && keys[role] && keys[role] !== loaded[role]);
+      const text = await file.text();
+      let loaded: Vault;
+      try {
+        loaded = await readVaultFile(text);
+      } catch (e) {
+        if (!(e instanceof FilePasswordNeeded)) throw e;
+        const password = prompt(e.message);
+        if (!password) return;
+        loaded = await readVaultFile(text, password);
+      }
+      const replaced = ROLES.filter((role) => loaded[role] && vault[role] && vault[role].address !== loaded[role].address);
       if (
         replaced.length > 0 &&
         !confirm(
@@ -124,13 +111,12 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
         )
       )
         return;
-      setKeys((previous) => ({ ...previous, ...loaded }));
-      setBackup(null);
-      setBackupDone(`Loaded keys for ${ROLES.filter((role) => loaded[role]).join(", ")}.`);
+      setVault((previous) => ({ ...previous, ...loaded }));
+      for (const role of ROLES) if (loaded[role]) props.onLock(role);
     } catch (e) {
-      setBackupError(e instanceof Error ? e.message : String(e));
+      alert(message(e));
     } finally {
-      setBackupBusy(false);
+      setLoading(false);
     }
   };
 
@@ -139,104 +125,55 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
       title="Accounts"
       hint={
         <>
-          Keys stay in this browser, in localStorage under <code>{KEYS_STORAGE_KEY}</code>. Only signed bytes leave it.
-          Save them to a password-protected file to use them in another browser.
+          Each key is stored in this browser (localStorage <code>{KEYS_STORAGE_KEY}</code>), encrypted with its own user's
+          password. Only signed bytes leave the browser.
         </>
       }
       collapsible={{
         open: open ?? !ready,
         onToggle: setOpen,
-        summary: ready ? "All four accounts have keys and ETH." : undefined,
+        summary: ready ? "All four accounts have protected keys and ETH." : undefined,
       }}
       actions={
         <>
-          {missingUsers.length > 0 ? (
-            <button type="button" className="primary" onClick={() => setKeys((previous) => withNewKeys(previous, users))}>
-              Create keys for {missingUsers.join(", ")}
-            </button>
-          ) : null}
-          {issuerAddress && missingUsers.length < users.length ? (
+          {issuerAddress && funded.length > 0 ? (
             <button type="button" disabled={funding} onClick={fundAll}>
-              {funding ? "Funding…" : `Fund ${users.filter((r) => keys[r]).join(", ").replace(/, ([^,]*)$/, " & $1")}`}
+              {funding ? "Funding…" : `Fund ${funded.join(", ").replace(/, ([^,]*)$/, " & $1")}`}
             </button>
           ) : null}
-          {ROLES.some((role) => keys[role]) ? (
-            <button type="button" aria-expanded={backup === "save"} onClick={() => startBackup("save")}>
+          {ROLES.some((role) => vault[role]) ? (
+            <button type="button" onClick={saveFile}>
               Save keys to file
             </button>
           ) : null}
-          <button type="button" aria-expanded={backup === "load"} onClick={() => startBackup("load")}>
-            Load keys from file
+          <button type="button" disabled={loading} onClick={() => filePicker.current?.click()}>
+            {loading ? "Loading…" : "Load keys from file"}
           </button>
+          <input
+            ref={filePicker}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            aria-label="Key file"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void loadFile(file);
+            }}
+          />
         </>
       }
     >
-      {backup ? (
-        <form
-          className="notice"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void (backup === "save" ? saveBackup() : loadBackup());
-          }}
-        >
-          <p className="hint">
-            {backup === "save"
-              ? "The keys are encrypted in this browser with your password. The file is useless without it, and the password cannot be recovered."
-              : "Choose a file made with Save keys to file and enter its password."}
-          </p>
-          <div className="row tight">
-            {backup === "load" ? (
-              <input
-                type="file"
-                accept="application/json,.json"
-                aria-label="Key file"
-                onChange={(e) => setBackupFile(e.target.files?.[0] ?? null)}
-              />
-            ) : null}
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password"
-              autoComplete={backup === "save" ? "new-password" : "current-password"}
-              aria-label="Password"
-            />
-            {backup === "save" ? (
-              <input
-                type="password"
-                value={repeat}
-                onChange={(e) => setRepeat(e.target.value)}
-                placeholder="Repeat password"
-                autoComplete="new-password"
-                aria-label="Repeat password"
-              />
-            ) : null}
-            <button type="submit" disabled={backupBusy}>
-              {backupBusy ? "Working…" : backup === "save" ? "Save" : "Load"}
-            </button>
-            <button type="button" className="link" onClick={() => setBackup(null)}>
-              Cancel
-            </button>
-          </div>
-          {backupError ? (
-            <p className="bad" role="alert">
-              {backupError}
-            </p>
-          ) : null}
-        </form>
-      ) : null}
-      {backupDone ? (
-        <p className="hint" role="status">
-          {backupDone}
-        </p>
-      ) : null}
-      {!keys.Issuer ? (
+      {!vault.Issuer ? (
         <div className="notice">
           <p>
             The Issuer key is not in this browser. Import <code>DEPLOYER_PRIVATE_KEY</code> from <code>.env</code>.
           </p>
           {isLocal ? (
-            <button type="button" onClick={() => setKeys((previous) => ({ ...previous, Issuer: LOCAL_ISSUER_KEY }))}>
+            <button
+              type="button"
+              onClick={() => setVault((previous) => ({ ...previous, Issuer: { address: accountFromKey(LOCAL_ISSUER_KEY).address, plain: LOCAL_ISSUER_KEY } }))}
+            >
               Use the local test Issuer
             </button>
           ) : null}
@@ -247,12 +184,19 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
           This key is not the contract's Issuer ({shortAddress(issuer)}). Issuing will be rejected.
         </p>
       ) : null}
+      {unprotected.length > 0 ? (
+        <p className="notice error" role="alert">
+          No password yet for {unprotected.join(", ")}: anyone using this browser can read{" "}
+          {unprotected.length === 1 ? "that key" : "those keys"}. Use Set password below.
+        </p>
+      ) : null}
 
       <ul className="accounts">
         {ROLES.map((role) => {
-          const address = addressOf(keys, role);
-          const key = keys[role];
+          const stored = vault[role];
+          const address = stored?.address ?? null;
           const balance = balances[role];
+          const locked = stored && isProtected(stored) && !unlocked[role];
           return (
             <li key={role}>
               <div className="row between">
@@ -267,6 +211,15 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
                     <code title={address}>{shortAddress(address)}</code>
                   </ExternalLink>
                   <CopyButton text={address} what={`address of ${role}`} />
+                  <span className={stored && !isProtected(stored) && !isPublicTestKey(stored) ? "bad" : "muted"}>
+                    {!stored || !isProtected(stored)
+                      ? isPublicTestKey(stored)
+                        ? "public local test key"
+                        : "no password"
+                      : locked
+                        ? "locked"
+                        : "unlocked in this tab"}
+                  </span>
                 </div>
               ) : null}
               <div className="row tight">
@@ -275,7 +228,23 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
                     Send {fundAmount} ETH
                   </button>
                 ) : null}
-                {key ? (
+                {stored && isProtected(stored) ? (
+                  locked ? (
+                    <button type="button" onClick={() => props.onUnlock(role)}>
+                      Unlock
+                    </button>
+                  ) : (
+                    <button type="button" onClick={() => props.onLock(role)}>
+                      Lock
+                    </button>
+                  )
+                ) : null}
+                {stored && !isProtected(stored) && !isPublicTestKey(stored) ? (
+                  <button type="button" className="primary" onClick={() => setForm({ role, mode: "protect" })}>
+                    Set password
+                  </button>
+                ) : null}
+                {stored ? (
                   <button
                     type="button"
                     className="link"
@@ -285,52 +254,163 @@ export function AccountsPanel({ keys, setKeys, balances, issuer, isLocal, regist
                     {inspecting === role ? "Hide key" : "Inspect key"}
                   </button>
                 ) : null}
-                {importing === role ? null : (
-                  <button type="button" className="link" onClick={() => startImport(role)}>
-                    {address ? "Replace key" : "Import key"}
+                {!stored && role !== "Issuer" ? (
+                  <button type="button" className="primary" onClick={() => setForm({ role, mode: "create" })}>
+                    Create key
+                  </button>
+                ) : null}
+                {form?.role === role ? null : (
+                  <button type="button" className="link" onClick={() => setForm({ role, mode: "import" })}>
+                    {stored ? "Replace key" : "Import key"}
                   </button>
                 )}
               </div>
-              {inspecting === role && key ? (
-                <div className="notice">
-                  <p className="hint">
-                    Stored in <code>localStorage[&quot;{KEYS_STORAGE_KEY}&quot;]</code> ({role})
-                  </p>
-                  <Secret value={key} what={`private key of ${role}`} />
-                </div>
-              ) : null}
-              {importing === role ? (
-                <form
-                  className="row tight"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    submitImport(role);
-                  }}
-                >
-                  <input
-                    type="password"
-                    value={text}
-                    onChange={(e) => setText(e.target.value)}
-                    placeholder="0x… (64 hex characters)"
-                    autoComplete="off"
-                    aria-label={`Private key for ${role}`}
-                    aria-invalid={error ? true : undefined}
-                  />
-                  <button type="submit">Save key</button>
-                  <button type="button" className="link" onClick={() => setImporting(null)}>
-                    Cancel
-                  </button>
-                  {error ? (
-                    <p className="bad full" role="alert">
-                      {error}
-                    </p>
-                  ) : null}
-                </form>
+              {inspecting === role && stored ? <KeyInspection role={role} stored={stored} unlocked={unlocked[role]} /> : null}
+              {form?.role === role ? (
+                <KeyFormView
+                  role={role}
+                  mode={form.mode}
+                  stored={stored}
+                  onStore={(next, key) => store(role, next, key)}
+                  onCancel={() => setForm(null)}
+                />
               ) : null}
             </li>
           );
         })}
       </ul>
     </Section>
+  );
+}
+
+function isPublicTestKey(stored: StoredKey | undefined): boolean {
+  return Boolean(stored && !isProtected(stored) && stored.plain === LOCAL_ISSUER_KEY);
+}
+
+function KeyInspection({ role, stored, unlocked }: { role: Role; stored: StoredKey; unlocked: Hex | undefined }) {
+  return (
+    <div className="notice">
+      <p className="hint">
+        Stored in <code>localStorage[&quot;{KEYS_STORAGE_KEY}&quot;]</code> ({role}) in this browser only. There is no server
+        and no database.
+      </p>
+      {isProtected(stored) ? (
+        <>
+          <p className="hint">
+            Encrypted with {role}'s own password: PBKDF2-SHA256 ({stored.kdf.iterations.toLocaleString("en")} rounds) and
+            AES-256-GCM. Without that password nobody, including whoever runs the Issuer, can read or use this key. What is
+            stored:
+          </p>
+          <code className="wrap">{stored.ciphertext}</code>
+          {unlocked ? (
+            <>
+              <p className="hint">Decrypted in this tab's memory until reload or Lock:</p>
+              <Secret value={unlocked} what={`private key of ${role}`} />
+            </>
+          ) : (
+            <p className="hint">Locked: the plain key is not in this tab.</p>
+          )}
+        </>
+      ) : (
+        <>
+          <p className="hint">Stored without a password:</p>
+          <Secret value={stored.plain} what={`private key of ${role}`} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function KeyFormView(props: {
+  role: Role;
+  mode: KeyForm["mode"];
+  stored: StoredKey | undefined;
+  onStore: (stored: StoredKey, key: Hex) => void;
+  onCancel: () => void;
+}) {
+  const { role, mode, stored } = props;
+  const [key, setKey] = useState("");
+  const [password, setPassword] = useState("");
+  const [repeat, setRepeat] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setError(null);
+    try {
+      const plain =
+        mode === "create" ? newPrivateKey() : mode === "protect" && stored && !isProtected(stored) ? stored.plain : parsePrivateKey(key);
+      if (password.length === 0) throw new Error(`Choose a password for ${role}.`);
+      if (password !== repeat) throw new Error("The two passwords differ.");
+      if (mode === "import" && stored && stored.address !== accountFromKey(plain).address) {
+        const replace = confirm(
+          `Replace ${role}'s key? The current key exists only in this browser; without it, ${role}'s licenses and ETH cannot be used.`,
+        );
+        if (!replace) return;
+      }
+      setBusy(true);
+      props.onStore(await protectKey(plain, password), plain);
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className="notice"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <p className="hint">
+        {mode === "create"
+          ? `${role} chooses a password. A new key is made in this browser and stored encrypted with it.`
+          : mode === "protect"
+            ? `${role} chooses a password. The key is encrypted with it and the unprotected copy is replaced.`
+            : `Paste ${role}'s private key and choose ${role}'s password.`}{" "}
+        The password cannot be recovered.
+      </p>
+      <div className="row tight">
+        {mode === "import" ? (
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder="0x… (64 hex characters)"
+            autoComplete="off"
+            aria-label={`Private key for ${role}`}
+          />
+        ) : null}
+        <input
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder={`${role}'s password`}
+          autoComplete="new-password"
+          aria-label={`New password of ${role}`}
+        />
+        <input
+          type="password"
+          value={repeat}
+          onChange={(e) => setRepeat(e.target.value)}
+          placeholder="Repeat password"
+          autoComplete="new-password"
+          aria-label={`Repeat password of ${role}`}
+        />
+        <button type="submit" disabled={busy}>
+          {busy ? "Encrypting…" : "Save"}
+        </button>
+        <button type="button" className="link" onClick={props.onCancel}>
+          Cancel
+        </button>
+      </div>
+      {error ? (
+        <p className="bad" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </form>
   );
 }
