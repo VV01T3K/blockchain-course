@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Address, Hex } from "viem";
+import { type Address, type Hex, parseEther } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { hardhat } from "viem/chains";
 import { AccountsPanel } from "./components/AccountsPanel.tsx";
@@ -324,6 +324,9 @@ function Workspace(props: {
   };
 
   const fundAmount = isLocal ? "1" : "0.01";
+  // Below this an account cannot pay the fees for the demo's transactions.
+  const lowBalance = parseEther(isLocal ? "0.1" : "0.001");
+  const isLow = (balance: bigint | undefined) => balance !== undefined && balance < lowBalance;
 
   const fund = async (role: Role, value: bigint) => {
     const to = addressOf(addresses, role);
@@ -431,9 +434,9 @@ function Workspace(props: {
               const hasKey = Boolean(addresses[role]);
               const balance = balances[role];
               const pending = pendingBy(role);
-              const cue = !hasKey ? "no key" : balance === 0n ? "no ETH" : pending ? `${pending} pending` : formatEth(balance);
+              const cue = !hasKey ? "no key" : isLow(balance) ? "needs ETH" : pending ? `${pending} pending` : formatEth(balance);
               return (
-                <label key={role} className={!hasKey || balance === 0n ? "warn" : ""}>
+                <label key={role} className={!hasKey || isLow(balance) ? "warn" : ""}>
                   <input
                     type="radio"
                     name="actor"
@@ -515,6 +518,7 @@ function Workspace(props: {
               isLocal={isLocal}
               registry={registry}
               fundAmount={fundAmount}
+              lowBalance={lowBalance}
               users={USERS}
               onFund={fund}
             />

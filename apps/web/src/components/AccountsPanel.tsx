@@ -36,6 +36,8 @@ type Props = {
   isLocal: boolean;
   registry: Registry;
   fundAmount: string;
+  // Below this an account cannot pay its fees.
+  lowBalance: bigint;
   users: Role[];
   onFund: (role: Role, value: bigint) => Promise<void>;
 };
@@ -46,7 +48,8 @@ type KeyForm = { role: Role; mode: "create" | "import" | "protect" };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function AccountsPanel(props: Props) {
-  const { vault, setVault, unlocked, balances, issuer, isLocal, registry, fundAmount, users, onFund } = props;
+  const { vault, setVault, unlocked, balances, issuer, isLocal, registry, fundAmount, lowBalance, users, onFund } = props;
+  const isLow = (balance: bigint | undefined) => balance !== undefined && balance < lowBalance;
   const [form, setForm] = useState<KeyForm | null>(null);
   const [inspecting, setInspecting] = useState<Role | null>(null);
   const [funding, setFunding] = useState(false);
@@ -56,7 +59,7 @@ export function AccountsPanel(props: Props) {
 
   const issuerAddress = vault.Issuer?.address ?? null;
   const wrongIssuer = issuer && issuerAddress && issuerAddress !== issuer;
-  const unfunded = users.filter((role) => vault[role] && balances[role] === 0n);
+  const unfunded = users.filter((role) => vault[role] && isLow(balances[role]));
   const unprotected = ROLES.filter((role) => vault[role] && !isProtected(vault[role]) && !isPublicTestKey(vault[role]));
   const ready = ROLES.every((role) => vault[role]) && unfunded.length === 0 && !wrongIssuer && unprotected.length === 0;
   const funded = users.filter((r) => vault[r]);
@@ -201,8 +204,8 @@ export function AccountsPanel(props: Props) {
             <li key={role}>
               <div className="row between">
                 <strong>{role}</strong>
-                <span className={`num ${address && balance === 0n ? "warn-text" : ""}`}>
-                  {address ? (balance === 0n ? "0 ETH, needs funding" : formatEth(balance)) : "no key"}
+                <span className={`num ${address && isLow(balance) ? "warn-text" : ""}`}>
+                  {address ? (isLow(balance) ? `${formatEth(balance ?? 0n)}, needs funding` : formatEth(balance)) : "no key"}
                 </span>
               </div>
               {address ? (
